@@ -1,17 +1,13 @@
-
 import pytest
-
-from app.config import settings
 
 from app.ai.deferral import (
     DeferralPlan,
-    calculate_deferral_delay,
     build_deferral_plan,
+    calculate_deferral_delay,
 )
-
 from app.ai.quota_controller import QuotaDeferred
-
 from app.ai.quota_store import QuotaStorageUnavailable
+from app.config import settings
 
 
 @pytest.fixture(autouse=True)
@@ -67,9 +63,7 @@ def test_deferral_delay(
     expected,
 ):
 
-    assert calculate_deferral_delay(
-        retry_after
-    ) == expected
+    assert calculate_deferral_delay(retry_after) == expected
 
 
 @pytest.mark.parametrize(
@@ -108,20 +102,14 @@ def test_oversized_request_is_not_deferred():
         None,
     )
 
-    assert build_deferral_plan(
-        error
-    ) is None
+    assert build_deferral_plan(error) is None
 
 
 def test_storage_failure_is_deferred():
 
-    error = QuotaStorageUnavailable(
-        "Temporary database outage"
-    )
+    error = QuotaStorageUnavailable("Temporary database outage")
 
-    assert build_deferral_plan(
-        error
-    ) == DeferralPlan(
+    assert build_deferral_plan(error) == DeferralPlan(
         reason="quota-storage-unavailable",
         delay_seconds=125,
     )
@@ -139,6 +127,4 @@ def test_unrelated_errors_are_not_deferred(
     error,
 ):
 
-    assert build_deferral_plan(
-        error
-    ) is None
+    assert build_deferral_plan(error) is None

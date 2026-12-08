@@ -1,23 +1,17 @@
-
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 import app.ai.decide as decision_module
-
 from app.ai.schemas import Classification
-
 
 pytestmark = pytest.mark.asyncio
 
 
 QUESTION = "My shelving unit needs help."
 
-ACKNOWLEDGEMENT = (
-    "Thank you for your message. "
-    "A colleague will review your request."
-)
+ACKNOWLEDGEMENT = "Thank you for your message. A colleague will review your request."
 
 
 def make_classification(needs_human=False):
@@ -50,13 +44,9 @@ def make_answer(**overrides):
 @pytest.fixture
 def mocked_agents(monkeypatch):
 
-    classifier = AsyncMock(
-        return_value=make_classification()
-    )
+    classifier = AsyncMock(return_value=make_classification())
 
-    support = AsyncMock(
-        return_value=make_answer()
-    )
+    support = AsyncMock(return_value=make_answer())
 
     monkeypatch.setattr(
         decision_module,
@@ -77,6 +67,7 @@ def mocked_agents(monkeypatch):
 # Valid replies and safety decisions
 # --------------------------------------------------
 
+
 @pytest.mark.parametrize(
     "overrides,expected_action,expected_reason",
     [
@@ -86,28 +77,24 @@ def mocked_agents(monkeypatch):
             "Answer supported by policy.",
             id="valid-reply",
         ),
-
         pytest.param(
             {"action": "escalate"},
             "escalate",
             "Answer supported by policy.",
             id="agent-requests-escalation",
         ),
-
         pytest.param(
             {"enough_information": False},
             "escalate",
             "The knowledge base does not answer this",
             id="insufficient-knowledge",
         ),
-
         pytest.param(
             {"promises_an_action": True},
             "escalate",
             "The reply promises an action",
             id="unsafe-business-promise",
         ),
-
         pytest.param(
             {
                 "action": "escalate",
@@ -117,7 +104,6 @@ def mocked_agents(monkeypatch):
             "Answer supported by policy.",
             id="agent-escalation-takes-priority",
         ),
-
         pytest.param(
             {
                 "enough_information": False,
@@ -142,18 +128,14 @@ async def test_decision_safety_rules(
 
     support.return_value = answer
 
-    decision = await decision_module.decide(
-        QUESTION
-    )
+    decision = await decision_module.decide(QUESTION)
 
     assert decision.action == expected_action
     assert decision.section == "shelving"
     assert decision.reason == expected_reason
     assert decision.proposed_action is None
 
-    classifier.assert_awaited_once_with(
-        QUESTION
-    )
+    classifier.assert_awaited_once_with(QUESTION)
 
     support.assert_awaited_once_with(
         QUESTION,
@@ -171,6 +153,7 @@ async def test_decision_safety_rules(
 # Deterministic rule integration
 # --------------------------------------------------
 
+
 @pytest.mark.parametrize(
     "step,promises,expected_action,expected_proposal",
     [
@@ -181,7 +164,6 @@ async def test_decision_safety_rules(
             None,
             id="customer-permitted-step",
         ),
-
         pytest.param(
             "ship-panels",
             False,
@@ -189,7 +171,6 @@ async def test_decision_safety_rules(
             "ship-panels",
             id="human-only-step",
         ),
-
         pytest.param(
             "customer-step",
             True,
@@ -231,31 +212,25 @@ async def test_business_rule_integration(
         {"customer-step"},
     )
 
-    decision = await decision_module.decide(
-        QUESTION
-    )
+    decision = await decision_module.decide(QUESTION)
 
     resolver.assert_called_once_with(issue)
 
     assert decision.action == expected_action
 
-    assert (
-        decision.proposed_action
-        == expected_proposal
-    )
+    assert decision.proposed_action == expected_proposal
 
     if expected_action == "escalate":
         assert decision.reply == ACKNOWLEDGEMENT
 
     if expected_proposal:
-        assert decision.reason == (
-            f"Next step: {step}"
-        )
+        assert decision.reason == (f"Next step: {step}")
 
 
 # --------------------------------------------------
 # Mandatory escalation skips support generation
 # --------------------------------------------------
+
 
 @pytest.mark.parametrize(
     "needs_human,attachments",
@@ -280,9 +255,7 @@ async def test_mandatory_escalation_skips_support(
 
     classifier, support = mocked_agents
 
-    classifier.return_value = make_classification(
-        needs_human=needs_human
-    )
+    classifier.return_value = make_classification(needs_human=needs_human)
 
     decision = await decision_module.decide(
         QUESTION,
@@ -302,6 +275,7 @@ async def test_mandatory_escalation_skips_support(
 # Programming errors must not be hidden
 # --------------------------------------------------
 
+
 @pytest.mark.parametrize(
     "stage",
     ["classifier", "support"],
@@ -314,25 +288,16 @@ async def test_programming_error_propagates(
     classifier, support = mocked_agents
 
     if stage == "classifier":
-
-        classifier.side_effect = ValueError(
-            "Programming error"
-        )
+        classifier.side_effect = ValueError("Programming error")
 
     else:
-
-        support.side_effect = ValueError(
-            "Programming error"
-        )
+        support.side_effect = ValueError("Programming error")
 
     with pytest.raises(
         ValueError,
         match="Programming error",
     ):
-
-        await decision_module.decide(
-            QUESTION
-        )
+        await decision_module.decide(QUESTION)
 
     if stage == "classifier":
         support.assert_not_called()

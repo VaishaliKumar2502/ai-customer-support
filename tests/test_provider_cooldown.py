@@ -1,16 +1,13 @@
-
 import pytest
-
 from pydantic_ai.exceptions import (
-    ModelRateLimitError,
     ModelOverloadedError,
+    ModelRateLimitError,
 )
-
-from app.config import settings
 
 from app.ai.provider_cooldown import (
     get_cooldown_seconds,
 )
+from app.config import settings
 
 
 @pytest.fixture(autouse=True)
@@ -46,10 +43,7 @@ def test_rate_limit_cooldown(
         retry_after=retry_after,
     )
 
-    assert (
-        get_cooldown_seconds(error)
-        == expected
-    )
+    assert get_cooldown_seconds(error) == expected
 
 
 def test_overload_not_treated_as_rate_limit():
@@ -60,14 +54,9 @@ def test_overload_not_treated_as_rate_limit():
         retry_after=10,
     )
 
-    assert (
-        get_cooldown_seconds(error)
-        is None
-    )
+    assert get_cooldown_seconds(error) is None
 
 
 def test_programming_error_does_not_open_cooldown():
 
-    assert get_cooldown_seconds(
-        ValueError("Invalid input")
-    ) is None
+    assert get_cooldown_seconds(ValueError("Invalid input")) is None

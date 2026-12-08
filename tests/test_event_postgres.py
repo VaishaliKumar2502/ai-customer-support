@@ -1,12 +1,9 @@
-
 import os
-
 from uuid import uuid4
 
 import pytest
 
 from app import db
-
 
 pytestmark = [
     pytest.mark.integration,
@@ -21,6 +18,7 @@ pytestmark = [
 # Fixtures and database helpers
 # --------------------------------------------------
 
+
 @pytest.fixture
 def message_id():
 
@@ -30,7 +28,6 @@ def message_id():
 
     # Delete only this test's synthetic event.
     with db.connect() as conn:
-
         conn.execute(
             """
             DELETE FROM events
@@ -43,7 +40,6 @@ def message_id():
 def read_event(message_id):
 
     with db.connect() as conn:
-
         return conn.execute(
             """
             SELECT *
@@ -57,7 +53,6 @@ def read_event(message_id):
 def make_deferred_event_due(message_id):
 
     with db.connect() as conn:
-
         conn.execute(
             """
             UPDATE events
@@ -75,7 +70,6 @@ def make_deferred_event_due(message_id):
 def expire_event_lease(message_id):
 
     with db.connect() as conn:
-
         conn.execute(
             """
             UPDATE events
@@ -93,6 +87,7 @@ def expire_event_lease(message_id):
 # --------------------------------------------------
 # 1. Deferred email lifecycle
 # --------------------------------------------------
+
 
 def test_deferral_preserves_attempt_budget(message_id):
 
@@ -185,10 +180,7 @@ def test_due_deferred_event_can_be_claimed(
     # A reclaimed event must receive new ownership.
     assert reclaimed["claim_token"] is not None
 
-    assert (
-        reclaimed["claim_token"]
-        != original_claim_token
-    )
+    assert reclaimed["claim_token"] != original_claim_token
 
     assert reclaimed["lease_expires_at"] is not None
 
@@ -200,10 +192,7 @@ def test_due_deferred_event_can_be_claimed(
 
     assert saved["deferred_reason"] is None
 
-    assert (
-        saved["claim_token"]
-        == reclaimed["claim_token"]
-    )
+    assert saved["claim_token"] == reclaimed["claim_token"]
 
 
 def test_due_deferred_event_discovery(message_id):
@@ -238,6 +227,7 @@ def test_due_deferred_event_discovery(message_id):
 # 2. Delivery protection
 # --------------------------------------------------
 
+
 def test_delivery_intent_can_be_reserved_only_once(
     message_id,
 ):
@@ -256,7 +246,6 @@ def test_delivery_intent_can_be_reserved_only_once(
     assert saved["delivery_started_at"] is not None
 
     with pytest.raises(db.LostEventClaim):
-
         db.begin_delivery(
             message_id,
             event["claim_token"],
@@ -286,10 +275,7 @@ def test_ambiguous_delivery_cannot_be_reclaimed(
 
     assert saved["status"] == "review"
 
-    assert (
-        saved["review_reason"]
-        == "delivery-outcome-unknown"
-    )
+    assert saved["review_reason"] == "delivery-outcome-unknown"
 
     assert saved["delivery_started_at"] is not None
 
@@ -316,7 +302,6 @@ def test_delivery_started_event_cannot_be_deferred(
     )
 
     with pytest.raises(db.LostEventClaim):
-
         db.defer_event(
             event["id"],
             reason="rpm",
@@ -331,10 +316,7 @@ def test_delivery_started_event_cannot_be_deferred(
     assert saved["delivery_started_at"] is not None
 
     # Rejected deferral must not change ownership.
-    assert (
-        saved["claim_token"]
-        == event["claim_token"]
-    )
+    assert saved["claim_token"] == event["claim_token"]
 
 
 def test_pre_delivery_failure_can_be_retried(
@@ -373,10 +355,7 @@ def test_pre_delivery_failure_can_be_retried(
 
     assert reclaimed["claim_token"] is not None
 
-    assert (
-        reclaimed["claim_token"]
-        != original_claim_token
-    )
+    assert reclaimed["claim_token"] != original_claim_token
 
     assert reclaimed["lease_expires_at"] is not None
 
@@ -388,7 +367,6 @@ def test_attempt_exhaustion_requires_review(
     previous_claim_token = None
 
     for attempt in range(1, 4):
-
         event = db.start_event(
             message_id,
             max_attempts=3,
@@ -402,10 +380,7 @@ def test_attempt_exhaustion_requires_review(
 
         # Every processing attempt must have
         # a distinct ownership token.
-        assert (
-            event["claim_token"]
-            != previous_claim_token
-        )
+        assert event["claim_token"] != previous_claim_token
 
         previous_claim_token = event["claim_token"]
 
@@ -422,10 +397,7 @@ def test_attempt_exhaustion_requires_review(
 
     assert saved["attempts"] == 3
 
-    assert (
-        saved["review_reason"]
-        == "retry-budget-exhausted"
-    )
+    assert saved["review_reason"] == "retry-budget-exhausted"
 
     assert saved["claim_token"] is None
 
@@ -476,6 +448,7 @@ def test_completed_delivery_cannot_be_reclaimed(
 # 3. Durable worker leases and ownership protection
 # --------------------------------------------------
 
+
 def test_expired_worker_cannot_begin_delivery(
     message_id,
 ):
@@ -487,7 +460,6 @@ def test_expired_worker_cannot_begin_delivery(
     expire_event_lease(message_id)
 
     with pytest.raises(db.LostEventClaim):
-
         db.begin_delivery(
             message_id,
             event["claim_token"],
@@ -511,7 +483,6 @@ def test_expired_worker_cannot_finish_event(
     expire_event_lease(message_id)
 
     with pytest.raises(db.LostEventClaim):
-
         db.finish_event(
             event["id"],
             "processed",
@@ -537,7 +508,6 @@ def test_expired_worker_cannot_fail_event(
     expire_event_lease(message_id)
 
     with pytest.raises(db.LostEventClaim):
-
         db.fail_event(
             event["id"],
             "TemporaryError",
@@ -562,7 +532,6 @@ def test_expired_worker_cannot_defer_event(
     expire_event_lease(message_id)
 
     with pytest.raises(db.LostEventClaim):
-
         db.defer_event(
             event["id"],
             reason="rpm",
@@ -599,14 +568,8 @@ def test_unexpired_claim_cannot_be_stolen(
 
     assert saved["status"] == "processing"
 
-    assert (
-        saved["claim_token"]
-        == event["claim_token"]
-    )
+    assert saved["claim_token"] == event["claim_token"]
 
-    assert (
-        saved["lease_expires_at"]
-        == event["lease_expires_at"]
-    )
+    assert saved["lease_expires_at"] == event["lease_expires_at"]
 
     assert saved["attempts"] == 1

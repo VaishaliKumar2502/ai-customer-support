@@ -1,16 +1,11 @@
-
 import asyncio
-
 from unittest.mock import AsyncMock
 
 import pytest
 
-from app.config import settings
-
+from app.ai import workflow
 from app.ai.quota_controller import QuotaDeferred
-
-import app.ai.workflow as workflow
-
+from app.config import settings
 
 pytestmark = pytest.mark.asyncio
 
@@ -67,7 +62,6 @@ async def test_workflow_timeout_is_deferred(
     )
 
     with pytest.raises(QuotaDeferred) as error:
-
         await workflow.decide_with_deadline(
             "Customer question",
             False,
@@ -93,7 +87,6 @@ async def test_workflow_preserves_quota_deferral(
     )
 
     with pytest.raises(QuotaDeferred) as error:
-
         await workflow.decide_with_deadline(
             "Customer question",
             False,
@@ -110,14 +103,11 @@ async def test_workflow_preserves_programming_error(
         workflow,
         "decide",
         AsyncMock(
-            side_effect=ValueError(
-                "Unexpected error"
-            ),
+            side_effect=ValueError("Unexpected error"),
         ),
     )
 
     with pytest.raises(ValueError):
-
         await workflow.decide_with_deadline(
             "Customer question",
             False,
@@ -132,9 +122,7 @@ async def test_internal_timeout_not_misclassified(
         workflow,
         "decide",
         AsyncMock(
-            side_effect=TimeoutError(
-                "Internal operation timeout"
-            ),
+            side_effect=TimeoutError("Internal operation timeout"),
         ),
     )
 
@@ -142,7 +130,6 @@ async def test_internal_timeout_not_misclassified(
         TimeoutError,
         match="Internal operation timeout",
     ):
-
         await workflow.decide_with_deadline(
             "Customer question",
             False,
@@ -162,11 +149,9 @@ async def test_workflow_cancellation_propagates(
         started.set()
 
         try:
-
             await asyncio.sleep(10)
 
         finally:
-
             cleaned_up.set()
 
     monkeypatch.setattr(
@@ -196,7 +181,6 @@ async def test_workflow_cancellation_propagates(
     task.cancel()
 
     with pytest.raises(asyncio.CancelledError):
-
         await task
 
     assert cleaned_up.is_set()

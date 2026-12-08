@@ -1,44 +1,34 @@
-
-import pytest
-
 import asyncio
-
-from time import perf_counter
-
-from pydantic_ai.exceptions import UsageLimitExceeded
-from pydantic_ai.messages import ToolCallPart
-
 from collections import Counter
-from pydantic_ai.messages import UserPromptPart
-
-from pydantic_ai import models
-from pydantic_ai.exceptions import RunTimedOut
-
+from time import perf_counter
 from unittest.mock import AsyncMock
 
-from pydantic_ai import Agent
+import pytest
+from pydantic_ai import Agent, models
 from pydantic_ai.exceptions import (
-    ModelOverloadedError,
-    ModelRateLimitError,
-    ModelQuotaExceededError,
     ModelHTTPError,
+    ModelOverloadedError,
+    ModelQuotaExceededError,
+    ModelRateLimitError,
+    RunTimedOut,
+    UsageLimitExceeded,
 )
 from pydantic_ai.messages import (
     ModelResponse,
     TextPart,
+    ToolCallPart,
+    UserPromptPart,
 )
 from pydantic_ai.models.function import FunctionModel
 
-from app.config import settings
-from app.ai.schemas import Classification
+import app.ai.decide as decision_module
 from app.ai.resilience import (
     AIServiceUnavailable,
     build_capabilities,
     run_agent,
 )
-
-import app.ai.decide as decision_module
-
+from app.ai.schemas import Classification
+from app.config import settings
 
 # All tests in this file use asyncio.
 pytestmark = pytest.mark.asyncio
@@ -48,13 +38,12 @@ pytestmark = pytest.mark.asyncio
 # Test configuration
 # --------------------------------------------------
 
+
 @pytest.fixture(autouse=True)
 def test_settings(monkeypatch):
     """Use deterministic, fast test settings."""
 
-    monkeypatch.setattr(
-        settings, "ai_max_attempts", 2
-    )
+    monkeypatch.setattr(settings, "ai_max_attempts", 2)
 
     monkeypatch.setattr(
         settings,
@@ -62,25 +51,16 @@ def test_settings(monkeypatch):
         False,
     )
 
-    monkeypatch.setattr(
-        settings, "ai_initial_delay_seconds", 0.001
-    )
+    monkeypatch.setattr(settings, "ai_initial_delay_seconds", 0.001)
 
-    monkeypatch.setattr(
-        settings, "ai_max_delay_seconds", 0.01
-    )
+    monkeypatch.setattr(settings, "ai_max_delay_seconds", 0.01)
 
-    monkeypatch.setattr(
-        settings, "ai_fallback_enabled", True
-    )
+    monkeypatch.setattr(settings, "ai_fallback_enabled", True)
 
-    monkeypatch.setattr(
-        settings, "ai_run_timeout_seconds", 10.0
-    )
+    monkeypatch.setattr(settings, "ai_run_timeout_seconds", 10.0)
 
-    monkeypatch.setattr(
-        settings, "ai_request_limit", 10
-    )
+    monkeypatch.setattr(settings, "ai_request_limit", 10)
+
 
 @pytest.fixture(autouse=True)
 def prevent_live_model_requests(monkeypatch):
@@ -92,14 +72,14 @@ def prevent_live_model_requests(monkeypatch):
         False,
     )
 
+
 # --------------------------------------------------
 # Test helpers
 # --------------------------------------------------
 
+
 def success_response():
-    return ModelResponse(
-        parts=[TextPart("SUCCESS")]
-    )
+    return ModelResponse(parts=[TextPart("SUCCESS")])
 
 
 def overloaded_error(model):
@@ -140,9 +120,7 @@ def create_test_agent(primary, fallback):
 
     return Agent(
         primary_model,
-        capabilities=build_capabilities(
-            fallback_model
-        ),
+        capabilities=build_capabilities(fallback_model),
         model_settings={
             "request_timeout": 5.0,
             "max_retries": 0,
@@ -173,9 +151,9 @@ def create_fake_model(name, outcomes, calls):
 # Tests 1-9: Success, retry, fallback and quota
 # --------------------------------------------------
 
+
 @pytest.mark.parametrize(
-    "primary_outcomes,fallback_outcomes,"
-    "expected_calls,should_fail",
+    "primary_outcomes,fallback_outcomes,expected_calls,should_fail",
     [
         pytest.param(
             ["success"],
@@ -184,7 +162,6 @@ def create_fake_model(name, outcomes, calls):
             False,
             id="primary-success",
         ),
-
         pytest.param(
             [
                 overloaded_error("primary"),
@@ -195,7 +172,6 @@ def create_fake_model(name, outcomes, calls):
             False,
             id="503-recovers-after-retry",
         ),
-
         pytest.param(
             [
                 overloaded_error("primary"),
@@ -210,7 +186,6 @@ def create_fake_model(name, outcomes, calls):
             False,
             id="503-activates-fallback",
         ),
-
         pytest.param(
             [
                 overloaded_error("primary"),
@@ -229,7 +204,6 @@ def create_fake_model(name, outcomes, calls):
             False,
             id="fallback-recovers-after-retry",
         ),
-
         pytest.param(
             [
                 overloaded_error("primary"),
@@ -248,7 +222,6 @@ def create_fake_model(name, outcomes, calls):
             True,
             id="both-models-unavailable",
         ),
-
         pytest.param(
             [
                 rate_limit_error("primary"),
@@ -259,7 +232,6 @@ def create_fake_model(name, outcomes, calls):
             False,
             id="429-recovers-after-retry",
         ),
-
         pytest.param(
             [
                 rate_limit_error("primary"),
@@ -274,7 +246,6 @@ def create_fake_model(name, outcomes, calls):
             False,
             id="429-activates-fallback",
         ),
-
         pytest.param(
             [quota_error("primary")],
             ["success"],
@@ -282,7 +253,6 @@ def create_fake_model(name, outcomes, calls):
             False,
             id="quota-exhausted-skips-retry",
         ),
-
         pytest.param(
             [quota_error("primary")],
             [quota_error("fallback")],
@@ -319,18 +289,11 @@ async def test_model_resilience(
     )
 
     if should_fail:
-
         with pytest.raises(AIServiceUnavailable):
-
-            await run_agent(
-                agent, "Test", "test"
-            )
+            await run_agent(agent, "Test", "test")
 
     else:
-
-        result = await run_agent(
-            agent, "Test", "test"
-        )
+        result = await run_agent(agent, "Test", "test")
 
         assert result == "SUCCESS"
 
@@ -340,6 +303,7 @@ async def test_model_resilience(
 # --------------------------------------------------
 # Test 10: Fallback disabled
 # --------------------------------------------------
+
 
 async def test_fallback_disabled(monkeypatch):
 
@@ -372,10 +336,7 @@ async def test_fallback_disabled(monkeypatch):
     )
 
     with pytest.raises(AIServiceUnavailable):
-
-        await run_agent(
-            agent, "Test", "test"
-        )
+        await run_agent(agent, "Test", "test")
 
     assert calls == [
         "primary",
@@ -386,6 +347,7 @@ async def test_fallback_disabled(monkeypatch):
 # --------------------------------------------------
 # Tests 11-12: Permanent API failures
 # --------------------------------------------------
+
 
 @pytest.mark.parametrize(
     "status_code",
@@ -412,9 +374,7 @@ async def test_permanent_error_no_retry(
             ModelHTTPError(
                 status_code=status_code,
                 model_name="primary",
-                body={
-                    "error": "Simulated permanent error"
-                },
+                body={"error": "Simulated permanent error"},
             )
         ],
         calls,
@@ -432,10 +392,7 @@ async def test_permanent_error_no_retry(
     )
 
     with pytest.raises(AIServiceUnavailable):
-
-        await run_agent(
-            agent, "Test", "test"
-        )
+        await run_agent(agent, "Test", "test")
 
     assert calls == ["primary"]
 
@@ -444,17 +401,14 @@ async def test_permanent_error_no_retry(
 # Test 13: Programming errors remain visible
 # --------------------------------------------------
 
+
 async def test_programming_error_not_swallowed():
 
     calls = []
 
     primary = create_fake_model(
         "primary",
-        [
-            ValueError(
-                "Simulated programming error"
-            )
-        ],
+        [ValueError("Simulated programming error")],
         calls,
     )
 
@@ -473,10 +427,7 @@ async def test_programming_error_not_swallowed():
         ValueError,
         match="Simulated programming error",
     ):
-
-        await run_agent(
-            agent, "Test", "test"
-        )
+        await run_agent(agent, "Test", "test")
 
     assert calls == ["primary"]
 
@@ -485,14 +436,13 @@ async def test_programming_error_not_swallowed():
 # Test 14: Classification unavailable
 # --------------------------------------------------
 
+
 async def test_classifier_failure_escalates(
     monkeypatch,
 ):
 
     classifier_mock = AsyncMock(
-        side_effect=AIServiceUnavailable(
-            "Simulated classifier outage"
-        )
+        side_effect=AIServiceUnavailable("Simulated classifier outage")
     )
 
     support_mock = AsyncMock()
@@ -509,9 +459,7 @@ async def test_classifier_failure_escalates(
         support_mock,
     )
 
-    decision = await decision_module.decide(
-        "My shelf is damaged."
-    )
+    decision = await decision_module.decide("My shelf is damaged.")
 
     assert decision.action == "escalate"
     assert decision.section == "other"
@@ -519,9 +467,7 @@ async def test_classifier_failure_escalates(
     assert "Technical AI failure" in decision.reason
     assert "colleague" in decision.reply
 
-    classifier_mock.assert_awaited_once_with(
-        "My shelf is damaged."
-    )
+    classifier_mock.assert_awaited_once_with("My shelf is damaged.")
 
     support_mock.assert_not_called()
 
@@ -529,6 +475,7 @@ async def test_classifier_failure_escalates(
 # --------------------------------------------------
 # Test 15: Support agent unavailable
 # --------------------------------------------------
+
 
 async def test_support_agent_failure_preserves_category(
     monkeypatch,
@@ -539,20 +486,13 @@ async def test_support_agent_failure_preserves_category(
         language="English",
         needs_human=False,
         reason="Customer reports damaged panel.",
-        acknowledgement=(
-            "Thank you for your message. "
-            "A colleague will review it."
-        ),
+        acknowledgement=("Thank you for your message. A colleague will review it."),
     )
 
-    classifier_mock = AsyncMock(
-        return_value=classification
-    )
+    classifier_mock = AsyncMock(return_value=classification)
 
     support_mock = AsyncMock(
-        side_effect=AIServiceUnavailable(
-            "Simulated support agent outage"
-        )
+        side_effect=AIServiceUnavailable("Simulated support agent outage")
     )
 
     monkeypatch.setattr(
@@ -569,23 +509,16 @@ async def test_support_agent_failure_preserves_category(
 
     question = "Panel 4 of my HP-S3 is cracked."
 
-    decision = await decision_module.decide(
-        question
-    )
+    decision = await decision_module.decide(question)
 
     assert decision.action == "escalate"
     assert decision.section == "shelving"
     assert decision.proposed_action is None
     assert "Technical AI failure" in decision.reason
 
-    assert (
-        decision.reply
-        == classification.acknowledgement
-    )
+    assert decision.reply == classification.acknowledgement
 
-    classifier_mock.assert_awaited_once_with(
-        question
-    )
+    classifier_mock.assert_awaited_once_with(question)
 
     support_mock.assert_awaited_once_with(
         question,
@@ -597,6 +530,7 @@ async def test_support_agent_failure_preserves_category(
 # Test 16: Mandatory business escalation
 # --------------------------------------------------
 
+
 async def test_business_escalation_preserved(
     monkeypatch,
 ):
@@ -606,14 +540,10 @@ async def test_business_escalation_preserved(
         language="English",
         needs_human=True,
         reason="Customer requests a refund.",
-        acknowledgement=(
-            "A colleague will review your request."
-        ),
+        acknowledgement=("A colleague will review your request."),
     )
 
-    classifier_mock = AsyncMock(
-        return_value=classification
-    )
+    classifier_mock = AsyncMock(return_value=classification)
 
     support_mock = AsyncMock()
 
@@ -629,28 +559,17 @@ async def test_business_escalation_preserved(
         support_mock,
     )
 
-    decision = await decision_module.decide(
-        "I want a refund."
-    )
+    decision = await decision_module.decide("I want a refund.")
 
     assert decision.action == "escalate"
 
-    assert (
-        decision.section
-        == "returns-and-warranty"
-    )
+    assert decision.section == "returns-and-warranty"
 
     assert decision.proposed_action is None
 
-    assert (
-        decision.reason
-        == classification.reason
-    )
+    assert decision.reason == classification.reason
 
-    assert (
-        decision.reply
-        == classification.acknowledgement
-    )
+    assert decision.reply == classification.acknowledgement
 
     classifier_mock.assert_awaited_once()
 
@@ -661,6 +580,7 @@ async def test_business_escalation_preserved(
 # Test 17: Attachment escalation
 # --------------------------------------------------
 
+
 async def test_attachment_escalation_preserved(
     monkeypatch,
 ):
@@ -670,14 +590,10 @@ async def test_attachment_escalation_preserved(
         language="English",
         needs_human=False,
         reason="Damaged panel.",
-        acknowledgement=(
-            "A colleague will review your message."
-        ),
+        acknowledgement=("A colleague will review your message."),
     )
 
-    classifier_mock = AsyncMock(
-        return_value=classification
-    )
+    classifier_mock = AsyncMock(return_value=classification)
 
     support_mock = AsyncMock()
 
@@ -701,27 +617,21 @@ async def test_attachment_escalation_preserved(
     assert decision.action == "escalate"
     assert decision.section == "shelving"
 
-    assert (
-        decision.reason
-        == "The email has attachments"
-    )
+    assert decision.reason == "The email has attachments"
 
     assert decision.proposed_action is None
 
-    assert (
-        decision.reply
-        == classification.acknowledgement
-    )
+    assert decision.reply == classification.acknowledgement
 
     classifier_mock.assert_awaited_once()
 
     support_mock.assert_not_called()
 
 
-
 # --------------------------------------------------
 # Timeout test helper
 # --------------------------------------------------
+
 
 def create_timeout_test_agent(
     primary,
@@ -751,6 +661,7 @@ def create_timeout_test_agent(
 # --------------------------------------------------
 # TEST 18: Primary request timeout activates fallback
 # --------------------------------------------------
+
 
 async def test_primary_timeout_activates_fallback():
 
@@ -792,6 +703,7 @@ async def test_primary_timeout_activates_fallback():
 # TEST 19: Both models time out
 # --------------------------------------------------
 
+
 async def test_both_models_timeout():
 
     calls = []
@@ -816,7 +728,6 @@ async def test_both_models_timeout():
     )
 
     with pytest.raises(AIServiceUnavailable):
-
         await run_agent(
             agent,
             "Test both models timing out",
@@ -832,6 +743,7 @@ async def test_both_models_timeout():
 # --------------------------------------------------
 # TEST 20: Overall run deadline prevents fallback
 # --------------------------------------------------
+
 
 async def test_overall_run_timeout(monkeypatch):
 
@@ -862,7 +774,6 @@ async def test_overall_run_timeout(monkeypatch):
     )
 
     with pytest.raises(AIServiceUnavailable) as error:
-
         await run_agent(
             agent,
             "Test overall run timeout",
@@ -880,6 +791,7 @@ async def test_overall_run_timeout(monkeypatch):
 # --------------------------------------------------
 # TEST 21: Slow but healthy model succeeds
 # --------------------------------------------------
+
 
 async def test_slow_healthy_model_succeeds():
 
@@ -917,6 +829,7 @@ async def test_slow_healthy_model_succeeds():
 # --------------------------------------------------
 # TEST 22: External cancellation propagates correctly
 # --------------------------------------------------
+
 
 async def test_external_cancellation_propagates():
 
@@ -991,6 +904,7 @@ async def test_external_cancellation_propagates():
 # Concurrent execution helpers
 # --------------------------------------------------
 
+
 def extract_test_prompt(messages) -> str:
     """Extract the latest user prompt from a fake request."""
 
@@ -1004,9 +918,7 @@ def extract_test_prompt(messages) -> str:
 
 
 def text_response(text: str) -> ModelResponse:
-    return ModelResponse(
-        parts=[TextPart(text)]
-    )
+    return ModelResponse(parts=[TextPart(text)])
 
 
 async def unexpected_fallback(messages, info):
@@ -1017,6 +929,7 @@ async def unexpected_fallback(messages, info):
 # TEST 23: Four requests execute concurrently
 # using one shared agent and one event loop
 # --------------------------------------------------
+
 
 async def test_four_concurrent_requests():
 
@@ -1030,9 +943,7 @@ async def test_four_concurrent_requests():
 
         nonlocal active, peak_active
 
-        event_loops.add(
-            asyncio.get_running_loop()
-        )
+        event_loops.add(asyncio.get_running_loop())
 
         active += 1
         peak_active = max(peak_active, active)
@@ -1041,7 +952,6 @@ async def test_four_concurrent_requests():
             all_started.set()
 
         try:
-
             # All four requests must reach this point.
             await asyncio.wait_for(
                 all_started.wait(),
@@ -1083,6 +993,7 @@ async def test_four_concurrent_requests():
 # TEST 24: Concurrent responses remain isolated
 # --------------------------------------------------
 
+
 async def test_concurrent_response_isolation():
 
     async def primary(messages, info):
@@ -1099,9 +1010,7 @@ async def test_concurrent_response_isolation():
 
         await asyncio.sleep(delays[prompt])
 
-        return text_response(
-            f"Reply for {prompt}"
-        )
+        return text_response(f"Reply for {prompt}")
 
     agent = create_timeout_test_agent(
         primary,
@@ -1139,6 +1048,7 @@ async def test_concurrent_response_isolation():
 # TEST 25: One failed request does not affect others
 # --------------------------------------------------
 
+
 async def test_concurrent_failure_isolation():
 
     async def primary(messages, info):
@@ -1150,9 +1060,7 @@ async def test_concurrent_failure_isolation():
         if prompt == "Failing email":
             raise quota_error("primary")
 
-        return text_response(
-            f"Reply for {prompt}"
-        )
+        return text_response(f"Reply for {prompt}")
 
     async def fallback(messages, info):
 
@@ -1169,25 +1077,21 @@ async def test_concurrent_failure_isolation():
     )
 
     results = await asyncio.gather(
-
         run_agent(
             agent,
             "Healthy email A",
             "test",
         ),
-
         run_agent(
             agent,
             "Failing email",
             "test",
         ),
-
         run_agent(
             agent,
             "Healthy email B",
             "test",
         ),
-
         return_exceptions=True,
     )
 
@@ -1205,6 +1109,7 @@ async def test_concurrent_failure_isolation():
 # TEST 26: Concurrent retries and fallback
 # remain independent for each request
 # --------------------------------------------------
+
 
 async def test_concurrent_fallback_isolation():
 
@@ -1229,9 +1134,7 @@ async def test_concurrent_fallback_isolation():
 
         await asyncio.sleep(0.01)
 
-        return text_response(
-            f"Recovered {prompt}"
-        )
+        return text_response(f"Recovered {prompt}")
 
     agent = create_timeout_test_agent(
         primary,
@@ -1257,27 +1160,19 @@ async def test_concurrent_fallback_isolation():
         ]
     )
 
-    assert results == [
-        f"Recovered {email}"
-        for email in emails
-    ]
+    assert results == [f"Recovered {email}" for email in emails]
 
     # Original attempt + one retry per email.
-    assert primary_calls == Counter({
-        email: 2
-        for email in emails
-    })
+    assert primary_calls == Counter({email: 2 for email in emails})
 
     # One successful fallback per email.
-    assert fallback_calls == Counter({
-        email: 1
-        for email in emails
-    })
+    assert fallback_calls == Counter({email: 1 for email in emails})
 
 
 # --------------------------------------------------
 # TEST 27: Semaphore limits concurrent execution
 # --------------------------------------------------
+
 
 async def test_concurrency_limit():
 
@@ -1299,7 +1194,6 @@ async def test_concurrency_limit():
             two_started.set()
 
         try:
-
             await asyncio.wait_for(
                 two_started.wait(),
                 timeout=2.0,
@@ -1321,19 +1215,13 @@ async def test_concurrency_limit():
     async def limited_request(prompt):
 
         async with semaphore:
-
             return await run_agent(
                 agent,
                 prompt,
                 "test",
             )
 
-    results = await asyncio.gather(
-        *[
-            limited_request(f"Email {i}")
-            for i in range(6)
-        ]
-    )
+    results = await asyncio.gather(*[limited_request(f"Email {i}") for i in range(6)])
 
     assert results == ["SUCCESS"] * 6
 
@@ -1346,6 +1234,7 @@ async def test_concurrency_limit():
 # TEST 28: Cancelling one concurrent request
 # does not cancel other requests
 # --------------------------------------------------
+
 
 async def test_concurrent_cancellation_isolation():
 
@@ -1361,30 +1250,23 @@ async def test_concurrent_cancellation_isolation():
         prompt = extract_test_prompt(messages)
 
         if prompt == "Cancel me":
-
             cancelled_request_started.set()
 
             try:
-
                 await asyncio.Event().wait()
 
             finally:
-
                 cancelled_request_cleaned_up.set()
 
         healthy_request_started.set()
 
         await release_healthy_request.wait()
 
-        return text_response(
-            f"Reply for {prompt}"
-        )
+        return text_response(f"Reply for {prompt}")
 
     async def fallback(messages, info):
 
-        fallback_calls.append(
-            extract_test_prompt(messages)
-        )
+        fallback_calls.append(extract_test_prompt(messages))
 
         return success_response()
 
@@ -1411,7 +1293,6 @@ async def test_concurrent_cancellation_isolation():
     )
 
     try:
-
         await asyncio.wait_for(
             cancelled_request_started.wait(),
             timeout=2.0,
@@ -1446,9 +1327,7 @@ async def test_concurrent_cancellation_isolation():
         assert fallback_calls == []
 
     finally:
-
         for task in (cancelled_task, healthy_task):
-
             if not task.done():
                 task.cancel()
 
@@ -1462,6 +1341,7 @@ async def test_concurrent_cancellation_isolation():
 # --------------------------------------------------
 # TEST 29: Provider retry-after is respected
 # --------------------------------------------------
+
 
 async def test_short_retry_after_is_respected(
     monkeypatch,
@@ -1482,7 +1362,6 @@ async def test_short_retry_after_is_respected(
         call_times.append(perf_counter())
 
         if len(call_times) == 1:
-
             raise ModelRateLimitError(
                 "primary",
                 "Simulated temporary rate limit",
@@ -1507,9 +1386,7 @@ async def test_short_retry_after_is_respected(
 
     assert len(call_times) == 2
 
-    actual_delay = (
-        call_times[1] - call_times[0]
-    )
+    actual_delay = call_times[1] - call_times[0]
 
     # Allow a small timing tolerance.
     assert actual_delay >= 0.09
@@ -1518,6 +1395,7 @@ async def test_short_retry_after_is_respected(
 # --------------------------------------------------
 # TEST 30: Long retry-after activates fallback
 # --------------------------------------------------
+
 
 async def test_long_retry_after_activates_fallback():
 
@@ -1564,6 +1442,7 @@ async def test_long_retry_after_activates_fallback():
 # TEST 31: Long retry-after without fallback
 # --------------------------------------------------
 
+
 async def test_long_retry_after_without_fallback(
     monkeypatch,
 ):
@@ -1593,7 +1472,6 @@ async def test_long_retry_after_without_fallback(
     )
 
     with pytest.raises(AIServiceUnavailable):
-
         await run_agent(
             agent,
             "Test long retry-after without fallback",
@@ -1606,6 +1484,7 @@ async def test_long_retry_after_without_fallback(
 # --------------------------------------------------
 # TEST 32: Logical request budget is enforced
 # --------------------------------------------------
+
 
 async def test_logical_request_limit_enforced(
     monkeypatch,
@@ -1631,9 +1510,7 @@ async def test_logical_request_limit_enforced(
                 ToolCallPart(
                     tool_name="lookup",
                     args={"query": "test"},
-                    tool_call_id=(
-                        f"call-{len(model_calls)}"
-                    ),
+                    tool_call_id=(f"call-{len(model_calls)}"),
                 )
             ]
         )
@@ -1652,7 +1529,6 @@ async def test_logical_request_limit_enforced(
         return "Test knowledge-base result"
 
     with pytest.raises(AIServiceUnavailable) as error:
-
         await run_agent(
             agent,
             "Test logical request budget",
@@ -1674,6 +1550,7 @@ async def test_logical_request_limit_enforced(
 # TEST 33: Retry and fallback do not individually
 # consume the logical request budget
 # --------------------------------------------------
+
 
 async def test_retries_within_one_logical_request(
     monkeypatch,

@@ -1,13 +1,11 @@
-
 import pytest
-
 from pydantic import ValidationError
 
 from app.ai.schemas import (
-    Classification,
-    Issue,
     AgentReply,
+    Classification,
     Decision,
+    Issue,
 )
 
 
@@ -18,9 +16,7 @@ def classification_data(**overrides):
         "language": "English",
         "needs_human": False,
         "reason": "Product information request.",
-        "acknowledgement": (
-            "A colleague will review your request."
-        ),
+        "acknowledgement": ("A colleague will review your request."),
     }
 
     data.update(overrides)
@@ -47,6 +43,7 @@ def agent_reply_data(**overrides):
 # Classification validation
 # --------------------------------------------------
 
+
 @pytest.mark.parametrize(
     "section",
     [
@@ -59,9 +56,7 @@ def agent_reply_data(**overrides):
 )
 def test_valid_classification_sections(section):
 
-    result = Classification(
-        **classification_data(section=section)
-    )
+    result = Classification(**classification_data(section=section))
 
     assert result.section == section
 
@@ -78,10 +73,7 @@ def test_valid_classification_sections(section):
 def test_invalid_classification_sections(section):
 
     with pytest.raises(ValidationError):
-
-        Classification(
-            **classification_data(section=section)
-        )
+        Classification(**classification_data(section=section))
 
 
 @pytest.mark.parametrize(
@@ -108,6 +100,7 @@ def test_classification_required_fields(field):
 # Issue validation
 # --------------------------------------------------
 
+
 @pytest.mark.parametrize(
     "product",
     ["paddle-board", "shelving"],
@@ -116,11 +109,7 @@ def test_valid_issue_product(product):
 
     result = Issue(
         product=product,
-        problem=(
-            "slow-leak"
-            if product == "paddle-board"
-            else "missing-hardware"
-        ),
+        problem=("slow-leak" if product == "paddle-board" else "missing-hardware"),
     )
 
     assert result.product == product
@@ -133,7 +122,6 @@ def test_valid_issue_product(product):
 def test_invalid_issue_product(product):
 
     with pytest.raises(ValidationError):
-
         Issue(
             product=product,
             problem="slow-leak",
@@ -156,7 +144,8 @@ def test_valid_issue_problems(problem):
 
     product = (
         "paddle-board"
-        if problem in {
+        if problem
+        in {
             "missing-accessory",
             "slow-leak",
             "seam-split",
@@ -179,7 +168,6 @@ def test_valid_issue_problems(problem):
 def test_invalid_issue_problem(problem):
 
     with pytest.raises(ValidationError):
-
         Issue(
             product="paddle-board",
             problem=problem,
@@ -244,9 +232,7 @@ def test_issue_serialization_roundtrip():
         valve_checked=True,
     )
 
-    restored = Issue.model_validate_json(
-        issue.model_dump_json()
-    )
+    restored = Issue.model_validate_json(issue.model_dump_json())
 
     assert restored == issue
 
@@ -255,15 +241,14 @@ def test_issue_serialization_roundtrip():
 # AgentReply validation
 # --------------------------------------------------
 
+
 @pytest.mark.parametrize(
     "action",
     ["reply", "escalate"],
 )
 def test_valid_agent_reply_actions(action):
 
-    result = AgentReply(
-        **agent_reply_data(action=action)
-    )
+    result = AgentReply(**agent_reply_data(action=action))
 
     assert result.action == action
 
@@ -275,17 +260,12 @@ def test_valid_agent_reply_actions(action):
 def test_invalid_agent_reply_actions(action):
 
     with pytest.raises(ValidationError):
-
-        AgentReply(
-            **agent_reply_data(action=action)
-        )
+        AgentReply(**agent_reply_data(action=action))
 
 
 def test_agent_reply_issue_is_optional():
 
-    result = AgentReply(
-        **agent_reply_data()
-    )
+    result = AgentReply(**agent_reply_data())
 
     assert result.issue is None
 
@@ -310,7 +290,6 @@ def test_nested_issue_is_validated():
 def test_invalid_nested_issue_rejected():
 
     with pytest.raises(ValidationError):
-
         AgentReply(
             **agent_reply_data(
                 issue={
@@ -324,6 +303,7 @@ def test_invalid_nested_issue_rejected():
 # --------------------------------------------------
 # Final decision validation
 # --------------------------------------------------
+
 
 @pytest.mark.parametrize(
     "action",
@@ -350,7 +330,6 @@ def test_valid_decision_actions(action):
 def test_invalid_decision_actions(action):
 
     with pytest.raises(ValidationError):
-
         Decision(
             action=action,
             section="shelving",
@@ -369,8 +348,6 @@ def test_decision_serialization_roundtrip():
         proposed_action="ship-panels",
     )
 
-    restored = Decision.model_validate_json(
-        decision.model_dump_json()
-    )
+    restored = Decision.model_validate_json(decision.model_dump_json())
 
     assert restored == decision

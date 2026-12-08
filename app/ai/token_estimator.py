@@ -1,10 +1,8 @@
-
 import json
 import math
 
-from pydantic_core import to_jsonable_python
-
 from pydantic_ai import ModelRequestContext
+from pydantic_core import to_jsonable_python
 
 
 class TokenEstimationError(RuntimeError):
@@ -22,21 +20,14 @@ def estimate_input_tokens(
     """
 
     if safety_multiplier < 1:
-        raise ValueError(
-            "safety_multiplier must be at least 1"
-        )
+        raise ValueError("safety_multiplier must be at least 1")
 
     if overhead_tokens < 0:
-        raise ValueError(
-            "overhead_tokens cannot be negative"
-        )
+        raise ValueError("overhead_tokens cannot be negative")
 
     try:
-
         payload = {
-            "messages": to_jsonable_python(
-                request_context.messages
-            ),
+            "messages": to_jsonable_python(request_context.messages),
             "request_parameters": to_jsonable_python(
                 request_context.model_request_parameters
             ),
@@ -52,20 +43,13 @@ def estimate_input_tokens(
         TypeError,
         ValueError,
     ) as error:
+        raise TokenEstimationError("Unable to estimate model input tokens") from error
 
-        raise TokenEstimationError(
-            "Unable to estimate model input tokens"
-        ) from error
-
-    byte_count = len(
-        serialized.encode("utf-8")
-    )
+    byte_count = len(serialized.encode("utf-8"))
 
     # Deliberately conservative for text workloads.
     # Do not interpret this as an exact token count.
-    estimated_tokens = math.ceil(
-        byte_count * safety_multiplier
-    )
+    estimated_tokens = math.ceil(byte_count * safety_multiplier)
 
     return max(
         1,

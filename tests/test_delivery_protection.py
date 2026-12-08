@@ -1,13 +1,10 @@
-
-from uuid import uuid4
 from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 import pytest
 
-import app.pipeline as pipeline
-
+from app import pipeline
 from app.db import LostEventClaim
-
 
 pytestmark = pytest.mark.asyncio
 
@@ -76,10 +73,12 @@ def delivery_environment(monkeypatch):
     monkeypatch.setattr(
         pipeline,
         "get_headers",
-        Mock(return_value={
-            "from": "customer@example.com",
-            "subject": "Product question",
-        }),
+        Mock(
+            return_value={
+                "from": "customer@example.com",
+                "subject": "Product question",
+            }
+        ),
     )
 
     monkeypatch.setattr(
@@ -113,6 +112,7 @@ def delivery_environment(monkeypatch):
 # Delivery permission
 # --------------------------------------------------
 
+
 async def test_delivery_intent_saved_before_gmail_send(
     delivery_environment,
 ):
@@ -121,9 +121,7 @@ async def test_delivery_intent_saved_before_gmail_send(
 
     operations = []
 
-    database.begin_delivery.side_effect = (
-        lambda *args: operations.append("reserve")
-    )
+    database.begin_delivery.side_effect = lambda *args: operations.append("reserve")
 
     def send(*args):
 
@@ -135,7 +133,7 @@ async def test_delivery_intent_saved_before_gmail_send(
 
     gmail.send_reply.side_effect = send
 
-    status, result = await pipeline.process(
+    status, _result = await pipeline.process(
         gmail,
         MESSAGE_ID,
         CLAIM_TOKEN,
@@ -160,15 +158,12 @@ async def test_delivery_permission_failure_prevents_send(
 
     gmail, database = delivery_environment
 
-    database.begin_delivery.side_effect = RuntimeError(
-        "Database unavailable"
-    )
+    database.begin_delivery.side_effect = RuntimeError("Database unavailable")
 
     with pytest.raises(
         RuntimeError,
         match="Database unavailable",
     ):
-
         await pipeline.process(
             gmail,
             MESSAGE_ID,
@@ -188,15 +183,10 @@ async def test_ai_failure_does_not_begin_delivery(
     monkeypatch.setattr(
         pipeline,
         "decide_with_deadline",
-        AsyncMock(
-            side_effect=RuntimeError(
-                "AI processing failed"
-            )
-        ),
+        AsyncMock(side_effect=RuntimeError("AI processing failed")),
     )
 
     with pytest.raises(RuntimeError):
-
         await pipeline.process(
             gmail,
             MESSAGE_ID,
@@ -212,18 +202,16 @@ async def test_ai_failure_does_not_begin_delivery(
 # Failure handling
 # --------------------------------------------------
 
+
 async def test_ambiguous_gmail_failure_is_recorded(
     delivery_environment,
 ):
 
     gmail, database = delivery_environment
 
-    gmail.send_reply.side_effect = TimeoutError(
-        "Gmail response unavailable"
-    )
+    gmail.send_reply.side_effect = TimeoutError("Gmail response unavailable")
 
     with pytest.raises(TimeoutError):
-
         await pipeline.handle_message(
             gmail,
             MESSAGE_ID,
@@ -261,12 +249,9 @@ async def test_exhausted_attempts_not_labelled_processed(
         "claim_token": CLAIM_TOKEN,
     }
 
-    gmail.get_message.side_effect = RuntimeError(
-        "Unable to retrieve email"
-    )
+    gmail.get_message.side_effect = RuntimeError("Unable to retrieve email")
 
     with pytest.raises(RuntimeError):
-
         await pipeline.handle_message(
             gmail,
             MESSAGE_ID,
@@ -309,6 +294,7 @@ async def test_review_event_is_not_reprocessed(
 # --------------------------------------------------
 # Worker ownership protection
 # --------------------------------------------------
+
 
 async def test_lost_claim_prevents_delivery(
     delivery_environment,

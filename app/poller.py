@@ -1,25 +1,17 @@
-
 import asyncio
 import logging
 
 from app import db
-
 from app.config import settings
-
 from app.gmail import Gmail
-
 from app.pipeline import (
-    handle_message,
     MAX_ATTEMPTS,
+    handle_message,
 )
-
 
 logging.basicConfig(
     level=logging.INFO,
-    format=(
-        "%(asctime)s %(levelname)s "
-        "%(name)s %(message)s"
-    ),
+    format=("%(asctime)s %(levelname)s %(name)s %(message)s"),
 )
 
 logger = logging.getLogger("poller")
@@ -33,7 +25,6 @@ async def poll_once() -> int:
     )
 
     if recovered:
-
         logger.warning(
             "abandoned_events_recovered count=%d",
             recovered,
@@ -60,8 +51,7 @@ async def poll_once() -> int:
     )
 
     logger.info(
-        "poll_discovered new=%d "
-        "deferred=%d failed=%d unique=%d",
+        "poll_discovered new=%d deferred=%d failed=%d unique=%d",
         len(new_ids),
         len(deferred_ids),
         len(failed_ids),
@@ -69,24 +59,20 @@ async def poll_once() -> int:
     )
 
     for message_id in message_ids:
-
         try:
-
             await handle_message(
                 gmail,
                 message_id,
             )
-
-        except Exception as error:
-
+        # Isolate individual email failures so other messages
+        # can continue processing.
+        except Exception as error:  # noqa: BLE001
             logger.error(
-                "email_processing_failed "
-                "error_type=%s",
+                "email_processing_failed error_type=%s",
                 type(error).__name__,
             )
 
     return len(message_ids)
-
 
 
 async def main() -> None:
@@ -101,32 +87,24 @@ async def main() -> None:
     next_cleanup_at = 0.0
 
     while True:
-
         try:
-
             if (
                 settings.ai_quota_backend == "postgres"
-
                 and monotonic() >= next_cleanup_at
             ):
-
                 try:
-
-                    deleted = (
-                        db.cleanup_expired_quota_attempts()
-                    )
+                    deleted = db.cleanup_expired_quota_attempts()
 
                     logger.info(
                         "quota_cleanup deleted=%d",
                         deleted,
                     )
 
-                    next_cleanup_at = (
-                        monotonic() + 86400
-                    )
+                    next_cleanup_at = monotonic() + 86400
 
-                except Exception as error:
-
+                # Quota maintenance failures must not terminate
+                # the main polling service.
+                except Exception as error:  # noqa: BLE001
                     logger.error(
                         "quota_cleanup_failed error_type=%s",
                         type(error).__name__,
@@ -135,31 +113,26 @@ async def main() -> None:
                     # Retry maintenance later,
                     # rather than every polling cycle.
 
-                    next_cleanup_at = (
-                        monotonic() + 3600
-                    )
+                    next_cleanup_at = monotonic() + 3600
 
             count = await poll_once()
 
             if count:
-
                 logger.info(
                     "Poll examined %s messages",
                     count,
                 )
 
-        except Exception as error:
-
+        # Contain unexpected failures at the outer polling
+        # boundary to preserve service availability.
+        except Exception as error:  # noqa: BLE001
             logger.error(
                 "poll_failed error_type=%s",
                 type(error).__name__,
             )
 
-        await asyncio.sleep(
-            settings.poll_interval_seconds
-        )
+        await asyncio.sleep(settings.poll_interval_seconds)
 
 
 if __name__ == "__main__":
-
     asyncio.run(main())

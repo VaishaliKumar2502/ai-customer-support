@@ -1,8 +1,6 @@
-
 from dataclasses import dataclass
 
 import psycopg
-
 from psycopg.rows import dict_row
 
 from app.config import settings
@@ -29,75 +27,62 @@ class PostgresQuotaStore:
     ) -> QuotaDecision:
 
         try:
+            async with (
+                await psycopg.AsyncConnection.connect(
+                    settings.database_url,
+                    autocommit=True,
+                    row_factory=dict_row,
+                    connect_timeout=(settings.ai_quota_db_timeout_seconds),
+                ) as conn,
+                conn.transaction(),
+            ):
+                timeout_ms = settings.ai_quota_db_timeout_seconds * 1000
 
-            async with await psycopg.AsyncConnection.connect(
-                settings.database_url,
-                autocommit=True,
-                row_factory=dict_row,
-                connect_timeout=(
-                    settings.ai_quota_db_timeout_seconds
-                ),
-            ) as conn:
-
-                async with conn.transaction():
-
-                    timeout_ms = (
-                        settings.ai_quota_db_timeout_seconds
-                        * 1000
-                    )
-
-                    await conn.execute(
-                        """
+                await conn.execute(
+                    """
                         SELECT set_config(
                             'statement_timeout',
                             %s,
                             true
                         )
                         """,
-                        (str(timeout_ms),),
-                    )
+                    (str(timeout_ms),),
+                )
 
-                    cursor = await conn.execute(
-                        """
+                cursor = await conn.execute(
+                    """
                         SELECT *
                         FROM public.reserve_ai_quota(
                             %s, %s, %s, %s, %s, %s, %s
                         )
                         """,
-                        (
-                            settings.ai_quota_namespace,
-                            model_id,
-                            input_tokens,
-                            settings.ai_requests_per_minute,
-                            settings.ai_tokens_per_minute,
-                            settings.ai_requests_per_day,
-                            settings.ai_rate_limit_window_seconds,
-                        ),
-                    )
+                    (
+                        settings.ai_quota_namespace,
+                        model_id,
+                        input_tokens,
+                        settings.ai_requests_per_minute,
+                        settings.ai_tokens_per_minute,
+                        settings.ai_requests_per_day,
+                        settings.ai_rate_limit_window_seconds,
+                    ),
+                )
 
-                    row = await cursor.fetchone()
+                row = await cursor.fetchone()
 
-                    if row is None:
+                if row is None:
+                    raise QuotaStorageUnavailable("No quota decision returned")
 
-                        raise QuotaStorageUnavailable(
-                            "No quota decision returned"
-                        )
-
-                    return QuotaDecision(
-                        admitted=row["admitted"],
-                        reason=row["reason"],
-                        retry_after=row["retry_after"],
-                    )
+                return QuotaDecision(
+                    admitted=row["admitted"],
+                    reason=row["reason"],
+                    retry_after=row["retry_after"],
+                )
 
         except psycopg.Error as error:
-
             # Do not expose the connection string
             # or full database exception body.
 
-            raise QuotaStorageUnavailable(
-                type(error).__name__
-            ) from error
-
+            raise QuotaStorageUnavailable(type(error).__name__) from error
 
     async def set_cooldown(
         self,
@@ -109,42 +94,31 @@ class PostgresQuotaStore:
         import math
 
         if not math.isfinite(seconds) or seconds <= 0:
-
-            raise ValueError(
-                "Cooldown must be finite and positive"
-            )
+            raise ValueError("Cooldown must be finite and positive")
 
         try:
-
-            async with await psycopg.AsyncConnection.connect(
-                settings.database_url,
-                autocommit=True,
-                row_factory=dict_row,
-                connect_timeout=(
-                    settings.ai_quota_db_timeout_seconds
-                ),
-            ) as conn:
-
-                async with conn.transaction():
-
-                    await conn.execute(
-                        """
+            async with (
+                await psycopg.AsyncConnection.connect(
+                    settings.database_url,
+                    autocommit=True,
+                    row_factory=dict_row,
+                    connect_timeout=(settings.ai_quota_db_timeout_seconds),
+                ) as conn,
+                conn.transaction(),
+            ):
+                await conn.execute(
+                    """
                         SELECT set_config(
                             'statement_timeout',
                             %s,
                             true
                         )
                         """,
-                        (
-                            str(
-                                settings.ai_quota_db_timeout_seconds
-                                * 1000
-                            ),
-                        ),
-                    )
+                    (str(settings.ai_quota_db_timeout_seconds * 1000),),
+                )
 
-                    await conn.execute(
-                        """
+                await conn.execute(
+                    """
                         INSERT INTO public.ai_quota_state AS s (
                             namespace,
                             model_id,
@@ -173,16 +147,12 @@ class PostgresQuotaStore:
 
                             )
                         """,
-                        (
-                            settings.ai_quota_namespace,
-                            model_id,
-                            seconds,
-                        ),
-                    )
+                    (
+                        settings.ai_quota_namespace,
+                        model_id,
+                        seconds,
+                    ),
+                )
 
         except psycopg.Error as error:
-
-            raise QuotaStorageUnavailable(
-                type(error).__name__
-            ) from error
-
+            raise QuotaStorageUnavailable(type(error).__name__) from error

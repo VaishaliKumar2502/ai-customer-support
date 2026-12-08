@@ -1,19 +1,16 @@
-
+import asyncio
 from unittest.mock import AsyncMock
 
-import asyncio
 import pytest
-
-from app.ai.quota_store import (
-    QuotaDecision,
-    QuotaStorageUnavailable,
-)
 
 from app.ai.quota_controller import (
     PostgresQuotaController,
     QuotaDeferred,
 )
-
+from app.ai.quota_store import (
+    QuotaDecision,
+    QuotaStorageUnavailable,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -107,7 +104,6 @@ async def test_wait_exceeds_budget(reason):
     )
 
     with pytest.raises(QuotaDeferred) as error:
-
         await controller.acquire(
             "primary",
             100,
@@ -135,7 +131,6 @@ async def test_daily_quota_defers_immediately():
     )
 
     with pytest.raises(QuotaDeferred) as error:
-
         await controller.acquire(
             "primary",
             100,
@@ -162,16 +157,12 @@ async def test_oversized_request_is_rejected():
     )
 
     with pytest.raises(QuotaDeferred) as error:
-
         await controller.acquire(
             "primary",
             500_000,
         )
 
-    assert (
-        error.value.reason
-        == "request-too-large"
-    )
+    assert error.value.reason == "request-too-large"
 
     assert store.reserve.await_count == 1
 
@@ -192,7 +183,6 @@ async def test_zero_wait_budget():
     )
 
     with pytest.raises(QuotaDeferred):
-
         await controller.acquire(
             "primary",
             100,
@@ -201,20 +191,13 @@ async def test_zero_wait_budget():
 
 async def test_database_failure_fails_closed():
 
-    store = make_store(
-        QuotaStorageUnavailable(
-            "Simulated database outage"
-        )
-    )
+    store = make_store(QuotaStorageUnavailable("Simulated database outage"))
 
     controller = PostgresQuotaController(
         store=store,
     )
 
-    with pytest.raises(
-        QuotaStorageUnavailable
-    ):
-
+    with pytest.raises(QuotaStorageUnavailable):
         await controller.acquire(
             "primary",
             100,
@@ -254,7 +237,6 @@ async def test_cancellation_while_waiting():
     )
 
     try:
-
         await asyncio.wait_for(
             started.wait(),
             timeout=2,
@@ -262,9 +244,7 @@ async def test_cancellation_while_waiting():
 
         task.cancel()
 
-        with pytest.raises(
-            asyncio.CancelledError
-        ):
+        with pytest.raises(asyncio.CancelledError):
             await task
 
         assert task.cancelled()
@@ -272,9 +252,7 @@ async def test_cancellation_while_waiting():
         assert store.reserve.await_count == 1
 
     finally:
-
         if not task.done():
-
             task.cancel()
 
             await asyncio.gather(
@@ -286,7 +264,6 @@ async def test_cancellation_while_waiting():
 async def test_negative_wait_is_invalid():
 
     with pytest.raises(ValueError):
-
         PostgresQuotaController(
             store=AsyncMock(),
             max_wait_seconds=-1,
@@ -315,7 +292,6 @@ async def test_slow_database_respects_admission_deadline():
     )
 
     with pytest.raises(QuotaDeferred) as error:
-
         await asyncio.wait_for(
             controller.acquire(
                 "primary",
@@ -324,10 +300,7 @@ async def test_slow_database_respects_admission_deadline():
             timeout=2,
         )
 
-    assert (
-        error.value.reason
-        == "admission-timeout"
-    )
+    assert error.value.reason == "admission-timeout"
 
 
 async def test_database_cancellation_releases_resources():
@@ -343,11 +316,9 @@ async def test_database_cancellation_releases_resources():
         started.set()
 
         try:
-
             await asyncio.sleep(10)
 
         finally:
-
             cleaned_up.set()
 
     store.reserve.side_effect = slow_reserve
@@ -372,7 +343,6 @@ async def test_database_cancellation_releases_resources():
     task.cancel()
 
     with pytest.raises(asyncio.CancelledError):
-
         await task
 
     assert cleaned_up.is_set()
@@ -423,7 +393,6 @@ async def test_database_delay_consumes_wait_budget():
     )
 
     with pytest.raises(QuotaDeferred) as error:
-
         await controller.acquire(
             "primary",
             100,

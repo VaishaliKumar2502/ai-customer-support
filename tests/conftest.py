@@ -1,6 +1,4 @@
-
 import pytest
-
 from pydantic_ai import models
 
 

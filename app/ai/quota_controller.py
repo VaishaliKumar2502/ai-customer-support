@@ -1,15 +1,11 @@
-
 import asyncio
 import logging
-
 from time import monotonic
-
-from app.config import settings
 
 from app.ai.quota_store import (
     PostgresQuotaStore,
 )
-
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -28,24 +24,17 @@ class QuotaDeferred(RuntimeError):
         self.reason = reason
         self.retry_after = retry_after
 
-        super().__init__(
-            f"Quota admission denied: {reason}"
-        )
+        super().__init__(f"Quota admission denied: {reason}")
 
 
 class PostgresQuotaController:
-
     def __init__(
         self,
         store=None,
         max_wait_seconds: float | None = None,
     ):
 
-        self.store = (
-            store
-            if store is not None
-            else PostgresQuotaStore()
-        )
+        self.store = store if store is not None else PostgresQuotaStore()
 
         self.max_wait_seconds = (
             max_wait_seconds
@@ -54,12 +43,8 @@ class PostgresQuotaController:
         )
 
         if self.max_wait_seconds < 0:
+            raise ValueError("max_wait_seconds cannot be negative")
 
-            raise ValueError(
-                "max_wait_seconds cannot be negative"
-            )
-
-    
     async def acquire(
         self,
         model_id: str,
@@ -72,32 +57,22 @@ class PostgresQuotaController:
         # one bounded database admission check.
 
         timeout_seconds = (
-
             self.max_wait_seconds
-
             if self.max_wait_seconds > 0
-
             else settings.ai_quota_db_timeout_seconds
-
         )
 
         deadline = started + timeout_seconds
 
         try:
-
-            async with asyncio.timeout(
-                timeout_seconds
-            ):
-
+            async with asyncio.timeout(timeout_seconds):
                 while True:
-
                     decision = await self.store.reserve(
                         model_id,
                         input_tokens,
                     )
 
                     if decision.admitted:
-
                         logger.info(
                             "ai_quota_admitted "
                             "model=%s input_tokens=%d "
@@ -111,29 +86,21 @@ class PostgresQuotaController:
 
                     delay = decision.retry_after
 
-                    remaining = (
-                        deadline - monotonic()
-                    )
+                    remaining = deadline - monotonic()
 
                     if (
-                        decision.reason in {
+                        decision.reason
+                        in {
                             "daily-quota",
                             "request-too-large",
                         }
-
                         or self.max_wait_seconds == 0
-
                         or delay is None
-
                         or remaining <= 0
-
                         or max(0.01, delay) >= remaining
                     ):
-
                         logger.warning(
-                            "ai_quota_deferred "
-                            "model=%s reason=%s "
-                            "retry_after=%s",
+                            "ai_quota_deferred model=%s reason=%s retry_after=%s",
                             model_id,
                             decision.reason,
                             delay,
@@ -146,20 +113,15 @@ class PostgresQuotaController:
                         )
 
                     logger.info(
-                        "ai_quota_wait "
-                        "model=%s reason=%s "
-                        "wait_seconds=%.3f",
+                        "ai_quota_wait model=%s reason=%s wait_seconds=%.3f",
                         model_id,
                         decision.reason,
                         delay,
                     )
 
-                    await asyncio.sleep(
-                        max(0.01, delay)
-                    )
+                    await asyncio.sleep(max(0.01, delay))
 
         except TimeoutError as error:
-
             logger.warning(
                 "ai_quota_admission_timeout model=%s",
                 model_id,

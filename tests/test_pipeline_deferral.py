@@ -1,16 +1,11 @@
-
 from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 import pytest
 
-import app.pipeline as pipeline
-
+from app import pipeline
 from app.ai.quota_controller import QuotaDeferred
-
 from app.ai.quota_store import QuotaStorageUnavailable
-
-from uuid import uuid4
-
 from app.db import LostEventClaim
 
 CLAIM_TOKEN = uuid4()
@@ -20,6 +15,7 @@ pytestmark = pytest.mark.asyncio
 MESSAGE_ID = "test-message-id"
 
 EVENT_ID = 100
+
 
 @pytest.fixture
 def mocked_pipeline(monkeypatch):
@@ -60,6 +56,7 @@ def mocked_pipeline(monkeypatch):
 
     return fake_db, fake_gmail, process
 
+
 @pytest.mark.parametrize(
     "reason",
     [
@@ -90,10 +87,7 @@ async def test_quota_error_defers_email(
 
     db.defer_event.assert_called_once()
 
-    assert (
-        db.defer_event.call_args.kwargs["reason"]
-        == reason
-    )
+    assert db.defer_event.call_args.kwargs["reason"] == reason
 
     db.fail_event.assert_not_called()
 
@@ -108,11 +102,7 @@ async def test_storage_error_defers_email(
 
     db, gmail, process = mocked_pipeline
 
-    process.side_effect = (
-        QuotaStorageUnavailable(
-            "Simulated database failure"
-        )
-    )
+    process.side_effect = QuotaStorageUnavailable("Simulated database failure")
 
     await pipeline.handle_message(
         gmail,
@@ -188,17 +178,13 @@ async def test_successful_processing_is_persisted_first(
     mocked_pipeline,
 ):
 
-    db, gmail, process = mocked_pipeline
+    db, gmail, _process = mocked_pipeline
 
     calls = []
 
-    db.finish_event.side_effect = (
-    lambda *args, **kwargs: calls.append("database")
-)
+    db.finish_event.side_effect = lambda *args, **kwargs: calls.append("database")
 
-    gmail.add_label.side_effect = (
-        lambda *args: calls.append("gmail")
-    )
+    gmail.add_label.side_effect = lambda *args: calls.append("gmail")
 
     await pipeline.handle_message(
         gmail,
@@ -219,14 +205,11 @@ async def test_label_failure_does_not_undo_completion(
     mocked_pipeline,
 ):
 
-    db, gmail, process = mocked_pipeline
+    db, gmail, _process = mocked_pipeline
 
-    gmail.add_label.side_effect = RuntimeError(
-        "Gmail label operation failed"
-    )
+    gmail.add_label.side_effect = RuntimeError("Gmail label operation failed")
 
     with pytest.raises(RuntimeError):
-
         await pipeline.handle_message(
             gmail,
             MESSAGE_ID,
@@ -243,12 +226,9 @@ async def test_normal_failure_is_not_deferred(
 
     db, gmail, process = mocked_pipeline
 
-    process.side_effect = ValueError(
-        "Programming error"
-    )
+    process.side_effect = ValueError("Programming error")
 
     with pytest.raises(ValueError):
-
         await pipeline.handle_message(
             gmail,
             MESSAGE_ID,
@@ -271,15 +251,12 @@ async def test_deferral_database_failure_is_not_hidden(
         60,
     )
 
-    db.defer_event.side_effect = RuntimeError(
-        "Unable to persist deferral"
-    )
+    db.defer_event.side_effect = RuntimeError("Unable to persist deferral")
 
     with pytest.raises(
         RuntimeError,
         match="Unable to persist deferral",
     ):
-
         await pipeline.handle_message(
             gmail,
             MESSAGE_ID,

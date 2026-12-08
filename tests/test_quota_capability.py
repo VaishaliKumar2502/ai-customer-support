@@ -1,51 +1,39 @@
-
 from collections import Counter
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-
 from pydantic_ai import Agent
-
 from pydantic_ai.capabilities import (
     ModelFallback,
     RetryOnModelErrors,
 )
-
 from pydantic_ai.exceptions import (
-    ModelRateLimitError,
     ModelOverloadedError,
+    ModelRateLimitError,
 )
-
 from pydantic_ai.messages import (
     ModelResponse,
     TextPart,
 )
-
 from pydantic_ai.models.function import FunctionModel
-
-from app.config import settings
-
-from app.ai.rate_limiter import (
-    RateLimitCapability,
-)
 
 from app.ai.quota_controller import (
     QuotaDeferred,
 )
-
 from app.ai.quota_store import (
     QuotaStorageUnavailable,
 )
-
+from app.ai.rate_limiter import (
+    RateLimitCapability,
+)
+from app.config import settings
 
 pytestmark = pytest.mark.asyncio
 
 
 def success_response():
 
-    return ModelResponse(
-        parts=[TextPart("SUCCESS")]
-    )
+    return ModelResponse(parts=[TextPart("SUCCESS")])
 
 
 @pytest.fixture(autouse=True)
@@ -104,9 +92,9 @@ async def test_postgres_backend_reserves_tokens():
 
     # Quota must be reserved exactly once.
     controller.acquire.assert_awaited_once_with(
-    model.model_id,
-    1200,
-)
+        model.model_id,
+        1200,
+    )
 
     # Token estimation must occur before admission.
     # Successful responses may also trigger telemetry.
@@ -117,12 +105,10 @@ async def test_quota_denial_prevents_model_call():
 
     controller = AsyncMock()
 
-    controller.acquire.side_effect = (
-        QuotaDeferred(
-            "primary",
-            "daily-quota",
-            3600,
-        )
+    controller.acquire.side_effect = QuotaDeferred(
+        "primary",
+        "daily-quota",
+        3600,
     )
 
     estimator = Mock(return_value=1200)
@@ -142,7 +128,6 @@ async def test_quota_denial_prevents_model_call():
     )
 
     with pytest.raises(QuotaDeferred):
-
         await agent.run("Test")
 
     assert calls == []
@@ -152,11 +137,7 @@ async def test_database_failure_prevents_model_call():
 
     controller = AsyncMock()
 
-    controller.acquire.side_effect = (
-        QuotaStorageUnavailable(
-            "Database unavailable"
-        )
-    )
+    controller.acquire.side_effect = QuotaStorageUnavailable("Database unavailable")
 
     estimator = Mock(return_value=100)
 
@@ -174,10 +155,7 @@ async def test_database_failure_prevents_model_call():
         estimator,
     )
 
-    with pytest.raises(
-        QuotaStorageUnavailable
-    ):
-
+    with pytest.raises(QuotaStorageUnavailable):
         await agent.run("Test")
 
     assert calls == []
@@ -237,15 +215,14 @@ async def test_every_retry_and_fallback_reserves_quota():
 
     assert result.output == "SUCCESS"
 
-    assert calls == Counter({
-        "primary": 2,
-        "fallback": 1,
-    })
+    assert calls == Counter(
+        {
+            "primary": 2,
+            "fallback": 1,
+        }
+    )
 
-    admissions = [
-        call.args
-        for call in controller.acquire.await_args_list
-    ]
+    admissions = [call.args for call in controller.acquire.await_args_list]
 
     assert admissions == [
         (primary_model.model_id, 100),
@@ -260,6 +237,7 @@ async def test_every_retry_and_fallback_reserves_quota():
     # Additional estimation is permitted for
     # post-response token usage measurement.
     assert estimator.call_count >= 3
+
 
 async def test_memory_backend_does_not_use_postgres(
     monkeypatch,
@@ -299,9 +277,7 @@ async def test_memory_backend_does_not_use_postgres(
 
     assert result.output == "SUCCESS"
 
-    memory_limiter.acquire.assert_awaited_once_with(
-        model.model_id
-    )
+    memory_limiter.acquire.assert_awaited_once_with(model.model_id)
 
     controller.acquire.assert_not_called()
 
@@ -311,8 +287,6 @@ async def test_memory_backend_does_not_use_postgres(
 async def test_provider_cooldown_recorded_before_retry(
     monkeypatch,
 ):
-
-    from pydantic_ai.exceptions import ModelRateLimitError
 
     controller = AsyncMock()
 
@@ -343,7 +317,6 @@ async def test_provider_cooldown_recorded_before_retry(
         operations.append("model")
 
         if calls == 1:
-
             raise ModelRateLimitError(
                 "primary",
                 "Simulated rate limit",
@@ -419,7 +392,6 @@ async def test_token_measurement_with_reported_usage(
     )
 
     with caplog.at_level(logging.INFO):
-
         result = await capability.after_model_request(
             None,
             request_context=request_context,
@@ -428,9 +400,7 @@ async def test_token_measurement_with_reported_usage(
 
     assert result is response
 
-    estimator.assert_called_once_with(
-        request_context
-    )
+    estimator.assert_called_once_with(request_context)
 
     assert "estimated_input_tokens=1200" in caplog.text
 
@@ -505,7 +475,6 @@ async def test_token_underestimation_is_logged(
     )
 
     with caplog.at_level(logging.WARNING):
-
         result = await capability.after_model_request(
             None,
             request_context=request_context,
@@ -526,11 +495,7 @@ async def test_measurement_failure_preserves_response(
 
     capability = RateLimitCapability(
         quota_controller=AsyncMock(),
-        token_estimator=Mock(
-            side_effect=ValueError(
-                "Simulated telemetry failure"
-            )
-        ),
+        token_estimator=Mock(side_effect=ValueError("Simulated telemetry failure")),
     )
 
     response = SimpleNamespace(
@@ -540,7 +505,6 @@ async def test_measurement_failure_preserves_response(
     )
 
     with caplog.at_level(logging.WARNING):
-
         result = await capability.after_model_request(
             None,
             request_context=Mock(),
@@ -549,7 +513,4 @@ async def test_measurement_failure_preserves_response(
 
     assert result is response
 
-    assert (
-        "ai_token_measurement_failed"
-        in caplog.text
-    )
+    assert "ai_token_measurement_failed" in caplog.text

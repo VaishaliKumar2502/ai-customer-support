@@ -1,18 +1,14 @@
-
 import logging
-
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-
+from pydantic_ai.exceptions import (
+    ModelHTTPError,
+)
 from pydantic_ai.messages import (
     ModelResponse,
     TextPart,
-)
-
-from pydantic_ai.exceptions import (
-    ModelHTTPError,
 )
 
 from app.ai.resilience import (
@@ -21,10 +17,10 @@ from app.ai.resilience import (
     run_agent,
 )
 
-
 # --------------------------------------------------
 # Failed attempt logging
 # --------------------------------------------------
+
 
 def test_failed_attempt_logs_diagnostics(
     caplog,
@@ -38,9 +34,7 @@ def test_failed_attempt_logs_diagnostics(
         error=ModelHTTPError(
             status_code=503,
             model_name="primary",
-            body={
-                "error": "Simulated provider failure"
-            },
+            body={"error": "Simulated provider failure"},
         ),
         retry_after=2.0,
         duration=0.1,
@@ -50,7 +44,6 @@ def test_failed_attempt_logs_diagnostics(
         logging.WARNING,
         logger="app.ai.resilience",
     ):
-
         log_attempts(
             [attempt],
             "classification",
@@ -75,9 +68,7 @@ def test_attempt_logging_redacts_sensitive_body(
         error=ModelHTTPError(
             status_code=503,
             model_name="primary",
-            body={
-                "customer_data": sensitive_value
-            },
+            body={"customer_data": sensitive_value},
         ),
         retry_after=None,
     )
@@ -86,7 +77,6 @@ def test_attempt_logging_redacts_sensitive_body(
         logging.WARNING,
         logger="app.ai.resilience",
     ):
-
         log_attempts(
             [attempt],
             "support_reply",
@@ -118,6 +108,7 @@ def test_empty_attempts_do_not_raise(
 # Agent execution logging
 # --------------------------------------------------
 
+
 def make_fake_result(
     finish_reason="stop",
 ):
@@ -140,11 +131,7 @@ async def test_success_logs_latency_and_model(
     caplog,
 ):
 
-    fake_agent = SimpleNamespace(
-        run=AsyncMock(
-            return_value=make_fake_result()
-        )
-    )
+    fake_agent = SimpleNamespace(run=AsyncMock(return_value=make_fake_result()))
 
     sensitive_prompt = "PRIVATE-CUSTOMER-EMAIL"
 
@@ -152,7 +139,6 @@ async def test_success_logs_latency_and_model(
         logging.INFO,
         logger="app.ai.resilience",
     ):
-
         result = await run_agent(
             fake_agent,
             sensitive_prompt,
@@ -183,27 +169,23 @@ async def test_failure_logging_is_safe(
             side_effect=ModelHTTPError(
                 status_code=401,
                 model_name="fake-model",
-                body={
-                    "error": sensitive_value
-                },
+                body={"error": sensitive_value},
             )
         )
     )
 
-    with caplog.at_level(
-        logging.INFO,
-        logger="app.ai.resilience",
+    with (
+        caplog.at_level(
+            logging.INFO,
+            logger="app.ai.resilience",
+        ),
+        pytest.raises(AIServiceUnavailable) as error,
     ):
-
-        with pytest.raises(
-            AIServiceUnavailable
-        ) as error:
-
-            await run_agent(
-                fake_agent,
-                "Test prompt",
-                "classification",
-            )
+        await run_agent(
+            fake_agent,
+            "Test prompt",
+            "classification",
+        )
 
     assert "ai_failure" in caplog.text
     assert "status_code=401" in caplog.text
@@ -217,44 +199,41 @@ async def test_failure_logging_is_safe(
 # Safety refusal must not be returned as success
 # --------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_content_filter_is_not_success(
     caplog,
 ):
 
     fake_agent = SimpleNamespace(
-        run=AsyncMock(
-            return_value=make_fake_result(
-                finish_reason="content_filter"
-            )
-        )
+        run=AsyncMock(return_value=make_fake_result(finish_reason="content_filter"))
     )
 
-    with caplog.at_level(
-        logging.INFO,
-        logger="app.ai.resilience",
-    ):
-
-        with pytest.raises(
+    with (
+        caplog.at_level(
+            logging.INFO,
+            logger="app.ai.resilience",
+        ),
+        pytest.raises(
             AIServiceUnavailable,
             match="Model safety refusal",
-        ):
-
-            await run_agent(
-                fake_agent,
-                "Test prompt",
-                "support_reply",
-            )
+        ),
+    ):
+        await run_agent(
+            fake_agent,
+            "Test prompt",
+            "support_reply",
+        )
 
     assert "ai_success" not in caplog.text
 
     fake_agent.run.assert_awaited_once()
 
 
-
 # --------------------------------------------------
 # Additional defensive logging coverage
 # --------------------------------------------------
+
 
 def test_unrecognized_error_text(caplog):
 
@@ -268,7 +247,6 @@ def test_unrecognized_error_text(caplog):
         logging.WARNING,
         logger="app.ai.resilience",
     ):
-
         log_attempts(
             [attempt],
             "classification",
@@ -286,18 +264,13 @@ def test_status_code_extracted_from_string(
     attempt = SimpleNamespace(
         model_name="primary",
         kind="retry",
-        error=(
-            "ModelHTTPError: "
-            "status_code=503 "
-            "PRIVATE-PROVIDER-CONTENT"
-        ),
+        error=("ModelHTTPError: status_code=503 PRIVATE-PROVIDER-CONTENT"),
     )
 
     with caplog.at_level(
         logging.WARNING,
         logger="app.ai.resilience",
     ):
-
         log_attempts(
             [attempt],
             "classification",
@@ -343,15 +316,12 @@ async def test_missing_model_name_and_unknown_attempt_kind(
         all_messages=lambda: [response],
     )
 
-    fake_agent = SimpleNamespace(
-        run=AsyncMock(return_value=result)
-    )
+    fake_agent = SimpleNamespace(run=AsyncMock(return_value=result))
 
     with caplog.at_level(
         logging.INFO,
         logger="app.ai.resilience",
     ):
-
         output = await resilience_module.run_agent(
             fake_agent,
             "Test prompt",
