@@ -1,13 +1,12 @@
 from pydantic_ai import Agent
 
-from app.ai.schemas import Classification
-from app.config import settings
-
 from app.ai.resilience import (
     build_capabilities,
     model_settings,
     run_agent,
 )
+from app.ai.schemas import Classification
+from app.config import settings
 
 INSTRUCTIONS = """
 You triage customer emails for Harbor & Pine, a home and outdoor store that sells on Amazon.
@@ -118,11 +117,10 @@ classifier = Agent(
     settings.classifier_model,
     output_type=Classification,
     instructions=INSTRUCTIONS,
-    capabilities=build_capabilities(
-        settings.classifier_fallback_model
-    ),
+    capabilities=build_capabilities(settings.classifier_fallback_model),
     model_settings=model_settings(),
 )
+
 
 async def classify(thread: str) -> Classification:
 

@@ -4,14 +4,13 @@ import re
 from pydantic_ai import Agent, ModelRetry, RunContext
 
 from app import db
-from app.ai.schemas import AgentReply
-from app.config import settings
-
 from app.ai.resilience import (
     build_capabilities,
     model_settings,
     run_agent,
 )
+from app.ai.schemas import AgentReply
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -165,11 +164,10 @@ support_agent = Agent(
     settings.agent_model,
     output_type=AgentReply,
     instructions=INSTRUCTIONS,
-    capabilities=build_capabilities(
-        settings.agent_fallback_model
-    ),
+    capabilities=build_capabilities(settings.agent_fallback_model),
     model_settings=model_settings(),
 )
+
 
 @support_agent.tool_plain
 def list_sections() -> list[str]:
@@ -184,26 +182,28 @@ def get_section(section: str) -> str:
     logger.info("Tool call: get_section(%r)", section)
     entries = db.get_section(section)
     if not entries:
-        raise ModelRetry(f"There is no section '{section}'. Call list_sections to see the options.")
+        raise ModelRetry(
+            f"There is no section '{section}'. Call list_sections to see the options."
+        )
     return "\n\n".join(f"## {entry['title']}\n{entry['content']}" for entry in entries)
 
 
 @support_agent.output_validator
 def check_reply(ctx: RunContext[None], output: AgentReply) -> AgentReply:
     if output.action == "reply" and not output.reply.strip():
-        raise ModelRetry("The reply is empty. Write the email, or set action to escalate.")
-    if re.search(r"\b(AI|artificial intelligence|knowledge base)\b", output.reply, re.IGNORECASE):
+        raise ModelRetry(
+            "The reply is empty. Write the email, or set action to escalate."
+        )
+    if re.search(
+        r"\b(AI|artificial intelligence|knowledge base)\b", output.reply, re.IGNORECASE
+    ):
         raise ModelRetry("Do not mention AI or the knowledge base in the reply.")
     return output
 
 
-
 async def write_reply(thread: str, section: str) -> AgentReply:
 
-    prompt = (
-        f"Section picked by the classifier: {section}"
-        f"\n\n{thread}"
-    )
+    prompt = f"Section picked by the classifier: {section}\n\n{thread}"
 
     answer = await run_agent(
         support_agent,
@@ -214,7 +214,6 @@ async def write_reply(thread: str, section: str) -> AgentReply:
     # Deterministic recovery for an explicitly labelled,
     # unambiguous Amazon order number.
     if answer.issue and not answer.issue.order_number:
-
         matches = re.findall(
             r"\border(?:\s+(?:number|id))?\s*[:#]?\s*"
             r"(\d{3}-\d{7}-\d{7})\b",
@@ -225,12 +224,8 @@ async def write_reply(thread: str, section: str) -> AgentReply:
         unique_orders = set(matches)
 
         if len(unique_orders) == 1:
-
             answer.issue.order_number = unique_orders.pop()
 
-            logger.info(
-                "order_number_recovered "
-                "method=deterministic_extraction"
-            )
+            logger.info("order_number_recovered method=deterministic_extraction")
 
     return answer

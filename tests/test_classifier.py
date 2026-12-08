@@ -1,13 +1,10 @@
-
 from unittest.mock import AsyncMock
 
 import pytest
 
 import app.ai.classifier as classifier_module
-
-from app.ai.schemas import Classification
 from app.ai.resilience import AIServiceUnavailable
-
+from app.ai.schemas import Classification
 
 pytestmark = pytest.mark.asyncio
 
@@ -16,10 +13,7 @@ async def test_classifier_returns_structured_result(
     monkeypatch,
 ):
 
-    question = (
-        "I weigh 90 kg. "
-        "Which paddle board should I buy?"
-    )
+    question = "I weigh 90 kg. Which paddle board should I buy?"
 
     expected = Classification(
         section="paddle-boards",
@@ -27,14 +21,11 @@ async def test_classifier_returns_structured_result(
         needs_human=False,
         reason="Product recommendation request.",
         acknowledgement=(
-            "Thank you for your message. "
-            "A colleague will review your request."
+            "Thank you for your message. A colleague will review your request."
         ),
     )
 
-    run_mock = AsyncMock(
-        return_value=expected
-    )
+    run_mock = AsyncMock(return_value=expected)
 
     monkeypatch.setattr(
         classifier_module,
@@ -42,9 +33,7 @@ async def test_classifier_returns_structured_result(
         run_mock,
     )
 
-    result = await classifier_module.classify(
-        question
-    )
+    result = await classifier_module.classify(question)
 
     assert isinstance(result, Classification)
     assert result == expected
@@ -63,9 +52,7 @@ async def test_classifier_propagates_service_failure(
 ):
 
     run_mock = AsyncMock(
-        side_effect=AIServiceUnavailable(
-            "Simulated classifier outage"
-        )
+        side_effect=AIServiceUnavailable("Simulated classifier outage")
     )
 
     monkeypatch.setattr(
@@ -78,10 +65,7 @@ async def test_classifier_propagates_service_failure(
         AIServiceUnavailable,
         match="Simulated classifier outage",
     ):
-
-        await classifier_module.classify(
-            "My shelving unit is damaged."
-        )
+        await classifier_module.classify("My shelving unit is damaged.")
 
     run_mock.assert_awaited_once()
 
@@ -90,11 +74,7 @@ async def test_classifier_propagates_programming_error(
     monkeypatch,
 ):
 
-    run_mock = AsyncMock(
-        side_effect=ValueError(
-            "Simulated programming error"
-        )
-    )
+    run_mock = AsyncMock(side_effect=ValueError("Simulated programming error"))
 
     monkeypatch.setattr(
         classifier_module,
@@ -106,10 +86,7 @@ async def test_classifier_propagates_programming_error(
         ValueError,
         match="Simulated programming error",
     ):
-
-        await classifier_module.classify(
-            "Test customer message"
-        )
+        await classifier_module.classify("Test customer message")
 
     run_mock.assert_awaited_once()
 

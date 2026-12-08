@@ -1,6 +1,5 @@
 import asyncio
 import logging
-
 from collections import deque
 from collections.abc import Awaitable, Callable
 from threading import Lock
@@ -8,12 +7,10 @@ from time import monotonic
 from typing import Any
 
 from pydantic_ai import ModelRequestContext, RunContext
-
 from pydantic_ai.capabilities import (
     AbstractCapability,
     CapabilityOrdering,
 )
-
 from pydantic_ai.messages import ModelResponse
 
 from app.ai.provider_cooldown import get_cooldown_seconds
@@ -21,8 +18,8 @@ from app.ai.quota_controller import shared_quota_controller
 from app.ai.token_estimator import estimate_input_tokens
 from app.config import settings
 
-
 logger = logging.getLogger(__name__)
+
 
 class SlidingWindowRateLimiter:
     """Process-local, model-specific request admission control."""
@@ -33,22 +30,14 @@ class SlidingWindowRateLimiter:
         window_seconds: float = 60.0,
         *,
         clock: Callable[[], float] = monotonic,
-        sleep: Callable[
-            [float], Awaitable[None]
-        ] = asyncio.sleep,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ):
 
         if max_requests < 1:
-
-            raise ValueError(
-                "max_requests must be at least 1"
-            )
+            raise ValueError("max_requests must be at least 1")
 
         if window_seconds <= 0:
-
-            raise ValueError(
-                "window_seconds must be positive"
-            )
+            raise ValueError("window_seconds must be positive")
 
         self.max_requests = max_requests
 
@@ -58,9 +47,7 @@ class SlidingWindowRateLimiter:
 
         self._sleep = sleep
 
-        self._requests: dict[
-            str, deque[float]
-        ] = {}
+        self._requests: dict[str, deque[float]] = {}
 
         self._lock = Lock()
 
@@ -71,61 +58,43 @@ class SlidingWindowRateLimiter:
         """Wait for capacity and return the admission timestamp."""
 
         while True:
-
             with self._lock:
-
                 now = self._clock()
 
-                timestamps = (
-                    self._requests.setdefault(
-                        model_id,
-                        deque(),
-                    )
+                timestamps = self._requests.setdefault(
+                    model_id,
+                    deque(),
                 )
 
-                cutoff = (
-                    now - self.window_seconds
-                )
+                cutoff = now - self.window_seconds
 
-                while (
-                    timestamps
-                    and timestamps[0] <= cutoff
-                ):
-
+                while timestamps and timestamps[0] <= cutoff:
                     timestamps.popleft()
 
-                if (
-                    len(timestamps)
-                    < self.max_requests
-                ):
-
+                if len(timestamps) < self.max_requests:
                     timestamps.append(now)
 
                     return now
 
                 wait_seconds = max(
                     0.0,
-                    timestamps[0]
-                    + self.window_seconds
-                    - now,
+                    timestamps[0] + self.window_seconds - now,
                 )
 
             logger.info(
-                "ai_rate_limit_wait model=%s "
-                "wait_seconds=%.3f",
+                "ai_rate_limit_wait model=%s wait_seconds=%.3f",
                 model_id,
                 wait_seconds,
             )
 
             await self._sleep(wait_seconds)
 
+
 # Both classifier and support agents share this limiter
 # within the same application process.
 shared_rate_limiter = SlidingWindowRateLimiter(
     max_requests=settings.ai_requests_per_minute,
-    window_seconds=(
-        settings.ai_rate_limit_window_seconds
-    ),
+    window_seconds=(settings.ai_rate_limit_window_seconds),
 )
 
 
@@ -148,9 +117,7 @@ class RateLimitCapability(AbstractCapability[Any]):
         )
 
         self.token_estimator = (
-            token_estimator
-            if token_estimator is not None
-            else estimate_input_tokens
+            token_estimator if token_estimator is not None else estimate_input_tokens
         )
 
     def get_ordering(self) -> CapabilityOrdering:
@@ -170,18 +137,12 @@ class RateLimitCapability(AbstractCapability[Any]):
 
         # Explicitly injected limiter for isolated tests.
         if self.limiter is not None:
-
-            await self.limiter.acquire(
-                model_id
-            )
+            await self.limiter.acquire(model_id)
 
             return request_context
 
         if settings.ai_quota_backend == "postgres":
-
-            input_tokens = self.token_estimator(
-                request_context
-            )
+            input_tokens = self.token_estimator(request_context)
 
             await self.quota_controller.acquire(
                 model_id,
@@ -189,10 +150,7 @@ class RateLimitCapability(AbstractCapability[Any]):
             )
 
         else:
-
-            await shared_rate_limiter.acquire(
-                model_id
-            )
+            await shared_rate_limiter.acquire(model_id)
 
         return request_context
 
@@ -205,20 +163,11 @@ class RateLimitCapability(AbstractCapability[Any]):
     ) -> ModelResponse:
         """Record provider cooldown before retry or fallback."""
 
-        if (
-            self.limiter is None
-            and settings.ai_quota_backend == "postgres"
-        ):
-
-            seconds = get_cooldown_seconds(
-                error
-            )
+        if self.limiter is None and settings.ai_quota_backend == "postgres":
+            seconds = get_cooldown_seconds(error)
 
             if seconds is not None:
-
-                model_id = (
-                    request_context.model.model_id
-                )
+                model_id = request_context.model.model_id
 
                 await self.quota_controller.store.set_cooldown(
                     model_id,
@@ -226,8 +175,7 @@ class RateLimitCapability(AbstractCapability[Any]):
                 )
 
                 logger.warning(
-                    "ai_provider_cooldown "
-                    "model=%s seconds=%.3f",
+                    "ai_provider_cooldown model=%s seconds=%.3f",
                     model_id,
                     seconds,
                 )
@@ -236,7 +184,6 @@ class RateLimitCapability(AbstractCapability[Any]):
         # Outer capabilities decide retry/fallback.
         raise error
 
-    
     async def after_model_request(
         self,
         ctx: RunContext[Any],
@@ -246,10 +193,7 @@ class RateLimitCapability(AbstractCapability[Any]):
     ) -> ModelResponse:
         """Compare estimated and reported input token usage."""
 
-        if (
-            self.limiter is not None
-            or settings.ai_quota_backend != "postgres"
-        ):
+        if self.limiter is not None or settings.ai_quota_backend != "postgres":
             return response
 
         try:
@@ -260,9 +204,7 @@ class RateLimitCapability(AbstractCapability[Any]):
             if actual is None or actual <= 0:
                 return response
 
-            estimated = self.token_estimator(
-                request_context
-            )
+            estimated = self.token_estimator(request_context)
 
             ratio = estimated / actual
 
@@ -280,21 +222,17 @@ class RateLimitCapability(AbstractCapability[Any]):
 
             if actual > estimated:
                 logger.warning(
-                    "ai_token_underestimated "
-                    "model=%s "
-                    "estimated=%d actual=%d",
+                    "ai_token_underestimated model=%s estimated=%d actual=%d",
                     request_context.model.model_id,
                     estimated,
                     actual,
                 )
 
-        except Exception as error:
-
-            # Failure to record observability information
-            # must not invalidate a successful model response.
+        # Telemetry is best-effort and must not invalidate
+        # an otherwise successful model response.
+        except Exception as error:  # noqa: BLE001
             logger.warning(
-                "ai_token_measurement_failed "
-                "error_type=%s",
+                "ai_token_measurement_failed error_type=%s",
                 type(error).__name__,
             )
 

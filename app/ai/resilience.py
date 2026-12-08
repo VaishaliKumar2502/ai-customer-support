@@ -1,19 +1,14 @@
-
 import logging
+import re
 from time import perf_counter
 from typing import Any
-import re
 
 from pydantic_ai import Agent
-from app.ai.quota_controller import QuotaDeferred
-from app.ai.rate_limiter import RateLimitCapability
-
 from pydantic_ai.capabilities import (
+    TRANSIENT_MODEL_ERRORS,
     ModelFallback,
     RetryOnModelErrors,
-    TRANSIENT_MODEL_ERRORS,
 )
-
 from pydantic_ai.exceptions import (
     ContentFilterError,
     FallbackExceptionGroup,
@@ -24,12 +19,12 @@ from pydantic_ai.exceptions import (
     UnexpectedModelBehavior,
     UsageLimitExceeded,
 )
-
 from pydantic_ai.messages import ModelResponse
 from pydantic_ai.usage import UsageLimits
 
+from app.ai.quota_controller import QuotaDeferred
+from app.ai.rate_limiter import RateLimitCapability
 from app.config import settings
-
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +45,8 @@ FALLBACK_ERRORS = (
     ModelQuotaExceededError,
     ModelRequestTimeout,
 )
-    
+
+
 def build_capabilities(fallback_model):
     """Build shared production resilience capabilities."""
 
@@ -58,17 +54,12 @@ def build_capabilities(fallback_model):
         RetryOnModelErrors(
             retry_on=RETRY_ERRORS,
             max_attempts=settings.ai_max_attempts,
-            initial_delay=(
-                settings.ai_initial_delay_seconds
-            ),
-            max_delay=(
-                settings.ai_max_delay_seconds
-            ),
+            initial_delay=(settings.ai_initial_delay_seconds),
+            max_delay=(settings.ai_max_delay_seconds),
         )
     ]
 
     if settings.ai_fallback_enabled and fallback_model:
-
         capabilities.append(
             ModelFallback(
                 fallback_model,
@@ -77,30 +68,25 @@ def build_capabilities(fallback_model):
         )
 
     if settings.ai_rate_limit_enabled:
-
-        capabilities.append(
-            RateLimitCapability()
-        )
+        capabilities.append(RateLimitCapability())
 
     return capabilities
+
 
 def model_settings() -> dict:
     """Return centralized model settings."""
 
     return {
         "request_timeout": settings.ai_request_timeout_seconds,
-
         # Avoid multiplying SDK and application retries.
         "max_retries": 0,
     }
 
 
-
 def log_attempts(attempts, operation: str) -> None:
-    """Performing structured logging: Log failed model attempts without exposing sensitive content. """
+    """Performing structured logging: Log failed model attempts without exposing sensitive content."""
 
     for attempt in attempts or []:
-
         raw_error = getattr(attempt, "error", None)
         error_text = str(raw_error or "")
 
@@ -167,14 +153,13 @@ async def run_agent(
     )
 
     try:
-
         result = await agent.run(
-    prompt,
-    timeout=settings.ai_run_timeout_seconds,
-    usage_limits=UsageLimits(
-        request_limit=settings.ai_request_limit,
-    ),
-)
+            prompt,
+            timeout=settings.ai_run_timeout_seconds,
+            usage_limits=UsageLimits(
+                request_limit=settings.ai_request_limit,
+            ),
+        )
 
         retry_count = 0
         fallback_count = 0
@@ -182,7 +167,6 @@ async def run_agent(
 
         # Inspect all model responses, including tool steps.
         for message in result.all_messages():
-
             if not isinstance(message, ModelResponse):
                 continue
 
@@ -194,7 +178,6 @@ async def run_agent(
             log_attempts(attempts, operation)
 
             for attempt in attempts:
-
                 kind = getattr(attempt, "kind", None)
 
                 if kind == "retry":
@@ -205,10 +188,7 @@ async def run_agent(
 
         # Do not treat a safety refusal as a normal answer.
         if result.response.finish_reason == "content_filter":
-
-            raise AIServiceUnavailable(
-                f"Model safety refusal during {operation}"
-            )
+            raise AIServiceUnavailable(f"Model safety refusal during {operation}")
 
         logger.info(
             "ai_success operation=%s final_model=%s "
@@ -224,11 +204,8 @@ async def run_agent(
 
         return result.output
 
-    
     except QuotaDeferred as error:
-
         if error.reason == "request-too-large":
-
             logger.warning(
                 "ai_input_too_large operation=%s",
                 operation,
@@ -252,7 +229,6 @@ async def run_agent(
         UnexpectedModelBehavior,
         ContentFilterError,
     ) as error:
-
         log_attempts(
             getattr(error, "attempts", []),
             operation,
@@ -261,15 +237,11 @@ async def run_agent(
         # Log error category without exposing email content
         # or complete provider request/response bodies.
         logger.error(
-            "ai_failure operation=%s "
-            "error_type=%s status_code=%s "
-            "latency_seconds=%.2f",
+            "ai_failure operation=%s error_type=%s status_code=%s latency_seconds=%.2f",
             operation,
             type(error).__name__,
             getattr(error, "status_code", None),
             perf_counter() - started,
         )
 
-        raise AIServiceUnavailable(
-            f"{operation}: {type(error).__name__}"
-        ) from error
+        raise AIServiceUnavailable(f"{operation}: {type(error).__name__}") from error

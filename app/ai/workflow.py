@@ -1,14 +1,10 @@
 import asyncio
 import logging
-
 from time import monotonic
 
-from app.config import settings
-
 from app.ai.decide import decide
-
 from app.ai.quota_controller import QuotaDeferred
-
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -25,9 +21,7 @@ async def decide_with_deadline(
     timeout = asyncio.timeout(deadline)
 
     try:
-
         async with timeout:
-
             decision = await decide(
                 thread_text,
                 has_attachments,
@@ -41,7 +35,6 @@ async def decide_with_deadline(
         return decision
 
     except TimeoutError as error:
-
         if not timeout.expired():
             raise
 

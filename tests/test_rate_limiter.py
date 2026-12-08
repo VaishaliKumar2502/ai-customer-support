@@ -1,12 +1,9 @@
-
 import asyncio
-
 from collections import Counter
 from time import monotonic
 from unittest.mock import AsyncMock
 
 import pytest
-
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import (
     ModelFallback,
@@ -26,10 +23,10 @@ from app.ai.rate_limiter import (
     SlidingWindowRateLimiter,
 )
 
-
 # --------------------------------------------------
 # Configuration validation
 # --------------------------------------------------
+
 
 @pytest.mark.parametrize(
     "max_requests,window",
@@ -46,7 +43,6 @@ def test_invalid_limiter_configuration(
 ):
 
     with pytest.raises(ValueError):
-
         SlidingWindowRateLimiter(
             max_requests=max_requests,
             window_seconds=window,
@@ -56,6 +52,7 @@ def test_invalid_limiter_configuration(
 # --------------------------------------------------
 # Basic rate limiting
 # --------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_requests_within_limit():
@@ -119,6 +116,7 @@ async def test_expired_requests_release_capacity():
 # Model-specific budgets
 # --------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_models_have_independent_budgets():
 
@@ -158,9 +156,7 @@ async def test_concurrent_requests_respect_window():
         return await limiter.acquire("primary")
 
     timestamps = await asyncio.wait_for(
-        asyncio.gather(
-            *[request() for _ in range(6)]
-        ),
+        asyncio.gather(*[request() for _ in range(6)]),
         timeout=5,
     )
 
@@ -172,11 +168,7 @@ async def test_concurrent_requests_respect_window():
         2,
         len(timestamps),
     ):
-
-        difference = (
-            timestamps[index]
-            - timestamps[index - 2]
-        )
+        difference = timestamps[index] - timestamps[index - 2]
 
         assert difference >= window - 0.000001, (
             f"Rolling window violated: "
@@ -185,9 +177,11 @@ async def test_concurrent_requests_respect_window():
             f"Admissions: {timestamps}"
         )
 
+
 # --------------------------------------------------
 # Cancellation while waiting
 # --------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_cancelled_waiter_does_not_consume_slot():
@@ -199,12 +193,9 @@ async def test_cancelled_waiter_does_not_consume_slot():
 
     await limiter.acquire("primary")
 
-    task = asyncio.create_task(
-        limiter.acquire("primary")
-    )
+    task = asyncio.create_task(limiter.acquire("primary"))
 
     try:
-
         await asyncio.sleep(0.01)
 
         assert not task.done()
@@ -224,9 +215,7 @@ async def test_cancelled_waiter_does_not_consume_slot():
         )
 
     finally:
-
         if not task.done():
-
             task.cancel()
 
             await asyncio.gather(
@@ -239,11 +228,10 @@ async def test_cancelled_waiter_does_not_consume_slot():
 # Pydantic AI integration
 # --------------------------------------------------
 
+
 def success_response():
 
-    return ModelResponse(
-        parts=[TextPart("SUCCESS")]
-    )
+    return ModelResponse(parts=[TextPart("SUCCESS")])
 
 
 @pytest.mark.asyncio
@@ -256,9 +244,7 @@ async def test_capability_counts_every_retry_and_fallback():
         window_seconds=60,
     )
 
-    limiter.acquire = AsyncMock(
-        wraps=limiter.acquire
-    )
+    limiter.acquire = AsyncMock(wraps=limiter.acquire)
 
     async def primary(messages, info):
 
@@ -275,7 +261,6 @@ async def test_capability_counts_every_retry_and_fallback():
         calls["fallback"] += 1
 
         if calls["fallback"] == 1:
-
             raise ModelOverloadedError(
                 "fallback",
                 "Simulated fallback overload",
@@ -311,15 +296,14 @@ async def test_capability_counts_every_retry_and_fallback():
 
     assert result.output == "SUCCESS"
 
-    assert calls == Counter({
-        "primary": 2,
-        "fallback": 2,
-    })
+    assert calls == Counter(
+        {
+            "primary": 2,
+            "fallback": 2,
+        }
+    )
 
-    admitted_models = [
-        call.args[0]
-        for call in limiter.acquire.await_args_list
-    ]
+    admitted_models = [call.args[0] for call in limiter.acquire.await_args_list]
 
     assert admitted_models == [
         primary_model.model_id,
@@ -369,25 +353,19 @@ async def test_two_agents_share_one_budget():
         support_agent.run("Write this reply"),
     )
 
-    assert all(
-        result.output == "SUCCESS"
-        for result in results
-    )
+    assert all(result.output == "SUCCESS" for result in results)
 
     assert len(timestamps) == 2
 
-    assert (
-        timestamps[1] - timestamps[0]
-        >= 0.14
-    )
+    assert timestamps[1] - timestamps[0] >= 0.14
 
 
 # --------------------------------------------------
 # Deterministic clock for rate-limiter testing
 # --------------------------------------------------
 
-class FakeClock:
 
+class FakeClock:
     def __init__(self):
 
         self.now = 0.0
@@ -415,6 +393,7 @@ class FakeClock:
 # Requests inside quota must not wait
 # --------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_virtual_clock_immediate_admission():
 
@@ -427,10 +406,7 @@ async def test_virtual_clock_immediate_admission():
         sleep=clock.sleep,
     )
 
-    timestamps = [
-        await limiter.acquire("primary")
-        for _ in range(3)
-    ]
+    timestamps = [await limiter.acquire("primary") for _ in range(3)]
 
     assert timestamps == [
         0.0,
@@ -444,6 +420,7 @@ async def test_virtual_clock_immediate_admission():
 # --------------------------------------------------
 # Quota exhaustion waits exactly until expiry
 # --------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_virtual_clock_exact_wait():
@@ -463,9 +440,7 @@ async def test_virtual_clock_exact_wait():
 
     clock.advance(15)
 
-    admitted_at = await limiter.acquire(
-        "primary"
-    )
+    admitted_at = await limiter.acquire("primary")
 
     assert admitted_at == 60.0
 
@@ -475,6 +450,7 @@ async def test_virtual_clock_exact_wait():
 # --------------------------------------------------
 # Exact rolling-window boundary
 # --------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_virtual_clock_window_boundary():
@@ -505,6 +481,7 @@ async def test_virtual_clock_window_boundary():
 # Model budgets remain independent
 # --------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_virtual_clock_model_isolation():
 
@@ -517,13 +494,9 @@ async def test_virtual_clock_model_isolation():
         sleep=clock.sleep,
     )
 
-    primary = await limiter.acquire(
-        "primary"
-    )
+    primary = await limiter.acquire("primary")
 
-    fallback = await limiter.acquire(
-        "fallback"
-    )
+    fallback = await limiter.acquire("fallback")
 
     assert primary == 0.0
 
@@ -535,6 +508,7 @@ async def test_virtual_clock_model_isolation():
 # --------------------------------------------------
 # Staggered request timestamps
 # --------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_virtual_clock_staggered_requests():
@@ -576,4 +550,3 @@ async def test_virtual_clock_staggered_requests():
         30.0,
         20.0,
     ]
-

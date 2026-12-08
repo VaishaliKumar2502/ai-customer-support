@@ -1,6 +1,4 @@
-
 import pytest
-
 from pydantic import ValidationError
 
 from app.config import Settings
@@ -12,9 +10,7 @@ def make_settings(**overrides):
         "google_client_id": "test-client",
         "google_client_secret": "test-secret",
         "google_refresh_token": "test-token",
-        "database_url": (
-            "postgresql://test:test@localhost/test"
-        ),
+        "database_url": ("postgresql://test:test@localhost/test"),
     }
 
     data.update(overrides)
@@ -91,17 +87,13 @@ def test_invalid_resilience_settings(
 )
 def test_valid_attempt_boundaries(attempts):
 
-    result = make_settings(
-        ai_max_attempts=attempts
-    )
+    result = make_settings(ai_max_attempts=attempts)
 
     assert result.ai_max_attempts == attempts
 
 
 def test_fallback_can_be_disabled():
 
-    result = make_settings(
-        ai_fallback_enabled=False
-    )
+    result = make_settings(ai_fallback_enabled=False)
 
     assert result.ai_fallback_enabled is False

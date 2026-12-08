@@ -1,4 +1,3 @@
-
 import pytest
 
 from app.ai.rules import (
@@ -6,9 +5,7 @@ from app.ai.rules import (
     next_step,
     resolve_issue,
 )
-
 from app.ai.schemas import Issue
-
 
 ORDER = "112-4839201-5528341"
 
@@ -17,56 +14,77 @@ ORDER = "112-4839201-5528341"
 # Paddle-board rules
 # --------------------------------------------------
 
+
 @pytest.mark.parametrize(
     "problem,valve_checked,days,expected",
     [
         pytest.param(
-            "missing-accessory", False, None,
+            "missing-accessory",
+            False,
+            None,
             "ship-part",
             id="missing-accessory",
         ),
         pytest.param(
-            "slow-leak", False, None,
+            "slow-leak",
+            False,
+            None,
             "valve-check",
             id="valve-not-checked",
         ),
         pytest.param(
-            "slow-leak", False, 10,
+            "slow-leak",
+            False,
+            10,
             "valve-check",
             id="valve-check-takes-priority",
         ),
         pytest.param(
-            "slow-leak", True, None,
+            "slow-leak",
+            True,
+            None,
             "ask-details",
             id="delivery-days-missing",
         ),
         pytest.param(
-            "slow-leak", True, 0,
+            "slow-leak",
+            True,
+            0,
             "new-board",
             id="same-day-delivery",
         ),
         pytest.param(
-            "slow-leak", True, 29,
+            "slow-leak",
+            True,
+            29,
             "new-board",
             id="day-29",
         ),
         pytest.param(
-            "slow-leak", True, 30,
+            "slow-leak",
+            True,
+            30,
             "new-board",
             id="day-30-boundary",
         ),
         pytest.param(
-            "slow-leak", True, 31,
+            "slow-leak",
+            True,
+            31,
             "patch-kit",
             id="day-31-boundary",
         ),
         pytest.param(
-            "slow-leak", True, 365,
+            "slow-leak",
+            True,
+            365,
             "patch-kit",
             id="older-board",
         ),
         pytest.param(
-            "seam-split", False, None,
+            "seam-split",
+            False,
+            None,
             "escalate",
             id="seam-split",
         ),
@@ -96,41 +114,49 @@ def test_paddle_board_rules(
 # Shelving rules
 # --------------------------------------------------
 
+
 @pytest.mark.parametrize(
     "problem,parts,expected",
     [
         pytest.param(
-            "missing-hardware", [],
+            "missing-hardware",
+            [],
             "ship-hardware-kit",
             id="missing-hardware",
         ),
         pytest.param(
-            "wrong-finish", [],
+            "wrong-finish",
+            [],
             "exchange",
             id="wrong-finish",
         ),
         pytest.param(
-            "damaged-frame", [],
+            "damaged-frame",
+            [],
             "full-replacement",
             id="damaged-frame",
         ),
         pytest.param(
-            "damaged-panels", [],
+            "damaged-panels",
+            [],
             "ask-details",
             id="no-panel-numbers",
         ),
         pytest.param(
-            "damaged-panels", ["P1"],
+            "damaged-panels",
+            ["P1"],
             "ship-panels",
             id="one-panel",
         ),
         pytest.param(
-            "damaged-panels", ["P1", "P2"],
+            "damaged-panels",
+            ["P1", "P2"],
             "ship-panels",
             id="two-panel-boundary",
         ),
         pytest.param(
-            "damaged-panels", ["P1", "P2", "P3"],
+            "damaged-panels",
+            ["P1", "P2", "P3"],
             "full-replacement",
             id="three-panel-boundary",
         ),
@@ -163,6 +189,7 @@ def test_shelving_rules(
 # --------------------------------------------------
 # Order number requirement for company actions
 # --------------------------------------------------
+
 
 @pytest.mark.parametrize(
     "product,problem,extra,expected_step",
@@ -249,6 +276,7 @@ def test_company_actions_require_order(
 # Safe customer actions without an order number
 # --------------------------------------------------
 
+
 @pytest.mark.parametrize(
     "problem,extra,expected",
     [
@@ -305,6 +333,7 @@ def test_empty_order_number_is_missing():
 # --------------------------------------------------
 # Unexpected product/problem combinations
 # --------------------------------------------------
+
 
 @pytest.mark.parametrize(
     "product,problem",

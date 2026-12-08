@@ -1,10 +1,8 @@
-
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-import app.poller as poller
-
+from app import poller
 
 pytestmark = pytest.mark.asyncio
 
@@ -49,7 +47,7 @@ def mocked_poller(monkeypatch):
 
 async def test_empty_poll(mocked_poller):
 
-    gmail, database, handler = mocked_poller
+    _gmail, _database, handler = mocked_poller
 
     count = await poller.poll_once()
 
@@ -60,7 +58,7 @@ async def test_empty_poll(mocked_poller):
 
 async def test_new_emails_are_processed(mocked_poller):
 
-    gmail, database, handler = mocked_poller
+    gmail, _database, handler = mocked_poller
 
     gmail.list_new_message_ids.return_value = [
         "new-1",
@@ -71,10 +69,7 @@ async def test_new_emails_are_processed(mocked_poller):
 
     assert count == 2
 
-    assert [
-        call.args[1]
-        for call in handler.await_args_list
-    ] == [
+    assert [call.args[1] for call in handler.await_args_list] == [
         "new-1",
         "new-2",
     ]
@@ -84,7 +79,7 @@ async def test_deferred_emails_discovered_without_gmail_search(
     mocked_poller,
 ):
 
-    gmail, database, handler = mocked_poller
+    _gmail, database, handler = mocked_poller
 
     database.list_due_deferred_message_ids.return_value = [
         "deferred-1",
@@ -95,10 +90,7 @@ async def test_deferred_emails_discovered_without_gmail_search(
 
     assert count == 2
 
-    assert [
-        call.args[1]
-        for call in handler.await_args_list
-    ] == [
+    assert [call.args[1] for call in handler.await_args_list] == [
         "deferred-1",
         "deferred-2",
     ]
@@ -124,10 +116,7 @@ async def test_duplicate_ids_processed_once(
 
     assert count == 3
 
-    assert [
-        call.args[1]
-        for call in handler.await_args_list
-    ] == [
+    assert [call.args[1] for call in handler.await_args_list] == [
         "deferred-1",
         "shared",
         "new-1",
@@ -138,7 +127,7 @@ async def test_failed_email_does_not_stop_poll(
     mocked_poller,
 ):
 
-    gmail, database, handler = mocked_poller
+    gmail, _database, handler = mocked_poller
 
     gmail.list_new_message_ids.return_value = [
         "first",
@@ -165,7 +154,7 @@ async def test_cancellation_stops_poll(
 
     import asyncio
 
-    gmail, database, handler = mocked_poller
+    gmail, _database, handler = mocked_poller
 
     gmail.list_new_message_ids.return_value = [
         "first",
@@ -175,7 +164,6 @@ async def test_cancellation_stops_poll(
     handler.side_effect = asyncio.CancelledError()
 
     with pytest.raises(asyncio.CancelledError):
-
         await poller.poll_once()
 
     assert handler.await_count == 1
@@ -185,7 +173,7 @@ async def test_recovery_runs_before_discovery(
     mocked_poller,
 ):
 
-    gmail, database, handler = mocked_poller
+    _gmail, database, _handler = mocked_poller
 
     operations = []
 
@@ -203,9 +191,7 @@ async def test_recovery_runs_before_discovery(
 
     database.recover_expired_events.side_effect = recover
 
-    database.list_due_deferred_message_ids.side_effect = (
-        discover
-    )
+    database.list_due_deferred_message_ids.side_effect = discover
 
     await poller.poll_once()
 
@@ -219,7 +205,7 @@ async def test_failed_messages_discovered(
     mocked_poller,
 ):
 
-    gmail, database, handler = mocked_poller
+    _gmail, database, handler = mocked_poller
 
     database.list_retryable_failed_message_ids.return_value = [
         "failed-1",
@@ -230,10 +216,7 @@ async def test_failed_messages_discovered(
 
     assert count == 2
 
-    assert [
-        call.args[1]
-        for call in handler.await_args_list
-    ] == [
+    assert [call.args[1] for call in handler.await_args_list] == [
         "failed-1",
         "failed-2",
     ]
@@ -264,10 +247,7 @@ async def test_deduplicate_all_discovery_sources(
 
     assert count == 4
 
-    assert [
-        call.args[1]
-        for call in handler.await_args_list
-    ] == [
+    assert [call.args[1] for call in handler.await_args_list] == [
         "shared",
         "deferred",
         "failed",

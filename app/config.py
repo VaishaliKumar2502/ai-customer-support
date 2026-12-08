@@ -1,9 +1,8 @@
-
 from pathlib import Path
+from typing import Literal
 
 from dotenv import load_dotenv
 from pydantic import Field
-from typing import Literal
 from pydantic_settings import BaseSettings
 
 # Load the project environment file.
@@ -11,6 +10,7 @@ from pydantic_settings import BaseSettings
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 load_dotenv(PROJECT_ROOT / ".env")
+
 
 class Settings(BaseSettings):
     # Gmail configuration
@@ -20,19 +20,15 @@ class Settings(BaseSettings):
 
     # Supabase configuration
     database_url: str
-    
+
     # Primary AI models
     classifier_model: str = "google:gemini-3.5-flash-lite"
     agent_model: str = "google:gemini-3.5-flash-lite"
 
     # Fallback AI models
-    classifier_fallback_model: str = (
-        "google:gemini-3.1-flash-lite"
-    )
+    classifier_fallback_model: str = "google:gemini-3.1-flash-lite"
 
-    agent_fallback_model: str = (
-        "google:gemini-3.1-flash-lite"
-    )
+    agent_fallback_model: str = "google:gemini-3.1-flash-lite"
 
     ai_workflow_timeout_seconds: float = Field(
         default=180.0,
@@ -119,7 +115,6 @@ class Settings(BaseSettings):
     dashboard_username: str = "admin"
     dashboard_password: str = ""
 
-
     # Technical email deferral
 
     ai_deferral_min_seconds: int = Field(
@@ -142,7 +137,7 @@ class Settings(BaseSettings):
         ge=1,
     )
 
-        # Email worker ownership
+    # Email worker ownership
     worker_lease_seconds: int = Field(
         default=900,
         ge=60,
@@ -165,7 +160,6 @@ class Settings(BaseSettings):
         default=7,
         ge=3,
     )
-
 
 
 settings = Settings()

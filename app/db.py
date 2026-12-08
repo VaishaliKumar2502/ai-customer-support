@@ -1,18 +1,18 @@
+from uuid import uuid4
+
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from uuid import uuid4
 
 from app.config import settings
+
 
 class LostEventClaim(RuntimeError):
     """The worker no longer owns this email event."""
 
+
 def connect() -> psycopg.Connection:
     return psycopg.connect(settings.database_url, autocommit=True, row_factory=dict_row)
-
-
-
 
 
 def start_event(
@@ -27,7 +27,6 @@ def start_event(
     claim_token = uuid4()
 
     with connect() as conn:
-
         return conn.execute(
             """
             INSERT INTO events (
@@ -103,8 +102,6 @@ def start_event(
         ).fetchone()
 
 
-
-
 def begin_delivery(
     gmail_message_id: str,
     claim_token,
@@ -112,7 +109,6 @@ def begin_delivery(
     """Authorize delivery only for the current unexpired owner."""
 
     with connect() as conn:
-
         cursor = conn.execute(
             """
             UPDATE events
@@ -138,12 +134,7 @@ def begin_delivery(
         )
 
         if cursor.rowcount != 1:
-
-            raise LostEventClaim(
-                "Email delivery permission denied"
-            )
-
-
+            raise LostEventClaim("Email delivery permission denied")
 
 
 def defer_event(
@@ -155,13 +146,9 @@ def defer_event(
     """Release ownership and schedule a technical retry."""
 
     if delay_seconds < 1:
-
-        raise ValueError(
-            "Deferral delay must be positive"
-        )
+        raise ValueError("Deferral delay must be positive")
 
     with connect() as conn:
-
         cursor = conn.execute(
             """
             UPDATE events
@@ -211,11 +198,7 @@ def defer_event(
         )
 
         if cursor.rowcount != 1:
-
-            raise LostEventClaim(
-                "Event deferral permission denied"
-            )
-
+            raise LostEventClaim("Event deferral permission denied")
 
 
 def get_event_status(
@@ -223,7 +206,6 @@ def get_event_status(
 ) -> str | None:
 
     with connect() as conn:
-
         row = conn.execute(
             """
             SELECT status
@@ -236,11 +218,9 @@ def get_event_status(
         ).fetchone()
 
         if row is None:
-
             return None
 
         return row["status"]
-
 
 
 def finish_event(
@@ -252,13 +232,9 @@ def finish_event(
     """Complete an event only when the claim is still valid."""
 
     if status not in {"processed", "skipped"}:
-
-        raise ValueError(
-            "Invalid completion status"
-        )
+        raise ValueError("Invalid completion status")
 
     with connect() as conn:
-
         cursor = conn.execute(
             """
             UPDATE events
@@ -295,12 +271,7 @@ def finish_event(
         )
 
         if cursor.rowcount != 1:
-
-            raise LostEventClaim(
-                "Event completion permission denied"
-            )
-
-
+            raise LostEventClaim("Event completion permission denied")
 
 
 def fail_event(
@@ -312,13 +283,9 @@ def fail_event(
     """Record failures without permitting stale ownership."""
 
     if max_attempts < 1:
-
-        raise ValueError(
-            "max_attempts must be positive"
-        )
+        raise ValueError("max_attempts must be positive")
 
     with connect() as conn:
-
         cursor = conn.execute(
             """
             UPDATE events
@@ -376,10 +343,7 @@ def fail_event(
         )
 
         if cursor.rowcount != 1:
-
-            raise LostEventClaim(
-                "Event failure update permission denied"
-            )
+            raise LostEventClaim("Event failure update permission denied")
 
 
 def upsert_ticket(gmail_thread_id: str, customer_email: str, subject: str) -> int:
@@ -397,7 +361,10 @@ def upsert_ticket(gmail_thread_id: str, customer_email: str, subject: str) -> in
 
 
 def update_ticket(
-    ticket_id: int, status: str, category: str | None = None, proposed_action: str | None = None
+    ticket_id: int,
+    status: str,
+    category: str | None = None,
+    proposed_action: str | None = None,
 ) -> None:
     with connect() as conn:
         conn.execute(
@@ -427,7 +394,9 @@ def save_message(
 
 def list_sections() -> list[str]:
     with connect() as conn:
-        rows = conn.execute("select distinct section from knowledge_base order by section").fetchall()
+        rows = conn.execute(
+            "select distinct section from knowledge_base order by section"
+        ).fetchall()
         return [row["section"] for row in rows]
 
 
@@ -437,6 +406,7 @@ def get_section(section: str) -> list[dict]:
             "select title, content from knowledge_base where section = %s order by id",
             (section,),
         ).fetchall()
+
 
 def list_due_deferred_message_ids(
     limit: int = 100,
@@ -462,10 +432,7 @@ def list_due_deferred_message_ids(
             (limit,),
         ).fetchall()
 
-    return [
-        row["gmail_message_id"]
-        for row in rows
-    ]
+    return [row["gmail_message_id"] for row in rows]
 
 
 def recover_expired_events(
@@ -475,13 +442,9 @@ def recover_expired_events(
     """Recover abandoned claims without blindly resending emails."""
 
     if max_attempts < 1 or limit < 1:
-
-        raise ValueError(
-            "Recovery limits must be positive"
-        )
+        raise ValueError("Recovery limits must be positive")
 
     with connect() as conn:
-
         cursor = conn.execute(
             """
             WITH expired AS (
@@ -563,13 +526,9 @@ def list_retryable_failed_message_ids(
     """Discover safe failures independently of Gmail search."""
 
     if limit < 1 or max_attempts < 1:
-
-        raise ValueError(
-            "Retry limits must be positive"
-        )
+        raise ValueError("Retry limits must be positive")
 
     with connect() as conn:
-
         rows = conn.execute(
             """
             SELECT gmail_message_id
@@ -592,7 +551,4 @@ def list_retryable_failed_message_ids(
             ),
         ).fetchall()
 
-    return [
-        row["gmail_message_id"]
-        for row in rows
-    ]
+    return [row["gmail_message_id"] for row in rows]
