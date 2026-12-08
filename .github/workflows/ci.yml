@@ -1,4 +1,3 @@
-
 name: AI Customer Support CI
 
 on:
@@ -9,33 +8,30 @@ on:
 permissions:
   contents: read
 
+# These values are intentionally fake. Never use application secrets in CI tests.
+env:
+  GOOGLE_CLIENT_ID: ci-placeholder
+  GOOGLE_CLIENT_SECRET: ci-placeholder
+  GOOGLE_REFRESH_TOKEN: ci-placeholder
+  GEMINI_API_KEY: ci-placeholder
+  GOOGLE_API_KEY: ci-placeholder
+  AI_QUOTA_BACKEND: memory
+  AI_RATE_LIMIT_ENABLED: "false"
+  UV_PYTHON: "3.13"
+
 jobs:
-
   unit-tests:
-
+    name: Code quality and offline tests
     runs-on: ubuntu-latest
-
     timeout-minutes: 10
-
     env:
-      GOOGLE_CLIENT_ID: ci-placeholder
-      GOOGLE_CLIENT_SECRET: ci-placeholder
-      GOOGLE_REFRESH_TOKEN: ci-placeholder
-
-      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
-
-      GEMINI_API_KEY: ci-placeholder
-      GOOGLE_API_KEY: ci-placeholder
-
-      AI_QUOTA_BACKEND: memory
-      AI_RATE_LIMIT_ENABLED: "false"
-
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:1/ai_customer_support_test
       RUN_DB_INTEGRATION: "0"
-
     steps:
-
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v6
@@ -46,14 +42,20 @@ jobs:
         run: uv python install 3.13
 
       - name: Install locked dependencies
-        run: uv sync --locked
+        run: uv sync --locked --dev
 
       - name: Verify Python syntax
-        run: uv run python -m compileall -q app tests
+        run: uv run --locked python -m compileall -q app tests evals
+
+      - name: Lint Python code
+        run: uv run --locked ruff check app tests evals
+
+      - name: Check Python formatting
+        run: uv run --locked ruff format --check app tests evals
 
       - name: Run offline automated tests
         run: |
-          uv run python -m pytest tests \
+          uv run --locked python -m pytest tests \
             -m "not integration" \
             --cov=app.ai \
             --cov=app.config \
@@ -61,4 +63,109 @@ jobs:
             --cov=app.poller \
             --cov-branch \
             --cov-report=term-missing \
-            --cov-report=xml
+            --cov-report=xml \
+            --junitxml=unit-results.xml
+
+      - name: Upload test and coverage reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: |
+            unit-results.xml
+            coverage.xml
+          if-no-files-found: warn
+          retention-days: 14
+
+  integration-tests:
+    name: PostgreSQL integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ai_customer_support_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d ai_customer_support_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ai_customer_support_test
+      TEST_DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ai_customer_support_test
+      RUN_DB_INTEGRATION: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install 3.13
+
+      - name: Install locked dependencies
+        run: uv sync --locked --dev
+
+      - name: Initialize test database and apply migrations
+        shell: bash
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          # Supabase provides these roles; plain PostgreSQL does not.
+          docker exec -i "$POSTGRES_CONTAINER_ID" \
+            psql -X -U ci -d ai_customer_support_test -v ON_ERROR_STOP=1 \
+            <<'SQL'
+          CREATE ROLE anon NOLOGIN;
+          CREATE ROLE authenticated NOLOGIN;
+          SQL
+
+          shopt -s nullglob
+          migrations=(supabase/migrations/*.sql)
+          if (( ${#migrations[@]} == 0 )); then
+            echo "No database migrations found" >&2
+            exit 1
+          fi
+          for migration in "${migrations[@]}"; do
+            echo "Applying $migration"
+            docker exec -i "$POSTGRES_CONTAINER_ID" \
+              psql -X -U ci -d ai_customer_support_test \
+              -v ON_ERROR_STOP=1 --single-transaction -f - < "$migration"
+          done
+
+      - name: Run database integration tests
+        run: |
+          uv run --locked python -m pytest tests \
+            -m integration -v -rs --junitxml=integration-results.xml
+
+      - name: Verify integration tests were executed without skips
+        run: |
+          uv run --locked python - <<'PY'
+          from xml.etree import ElementTree as ET
+
+          cases = ET.parse("integration-results.xml").findall(".//testcase")
+          if not cases:
+              raise SystemExit("No integration tests executed")
+          if any(case.find("skipped") is not None for case in cases):
+              raise SystemExit("Unexpected skipped integration tests")
+          print(f"Executed {len(cases)} integration tests without skips")
+          PY
+
+      - name: Upload integration test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-test-report
+          path: integration-results.xml
+          if-no-files-found: warn
+          retention-days: 14
