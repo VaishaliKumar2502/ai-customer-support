@@ -1,0 +1,64 @@
+
+name: AI Customer Support CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  unit-tests:
+
+    runs-on: ubuntu-latest
+
+    timeout-minutes: 10
+
+    env:
+      GOOGLE_CLIENT_ID: ci-placeholder
+      GOOGLE_CLIENT_SECRET: ci-placeholder
+      GOOGLE_REFRESH_TOKEN: ci-placeholder
+
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+
+      GEMINI_API_KEY: ci-placeholder
+      GOOGLE_API_KEY: ci-placeholder
+
+      AI_QUOTA_BACKEND: memory
+      AI_RATE_LIMIT_ENABLED: "false"
+
+      RUN_DB_INTEGRATION: "0"
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install 3.13
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Verify Python syntax
+        run: uv run python -m compileall -q app tests
+
+      - name: Run offline automated tests
+        run: |
+          uv run python -m pytest tests \
+            -m "not integration" \
+            --cov=app.ai \
+            --cov=app.config \
+            --cov=app.pipeline \
+            --cov=app.poller \
+            --cov-branch \
+            --cov-report=term-missing \
+            --cov-report=xml
