@@ -1,7 +1,10 @@
 import base64
 from email.message import EmailMessage
+from email.utils import parseaddr
 
+import httplib2
 from google.oauth2.credentials import Credentials
+from google_auth_httplib2 import AuthorizedHttp
 from googleapiclient.discovery import build
 
 from app.config import settings
@@ -9,6 +12,11 @@ from app.config import settings
 SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
 PROCESSED_LABEL = "ai-processed"
 ESCALATED_LABEL = "needs-human"
+GMAIL_SOCKET_TIMEOUT_SECONDS = 30
+
+
+class GmailPaginationError(RuntimeError):
+    """Gmail returned a repeated page token."""
 
 
 class Gmail:
@@ -21,52 +29,91 @@ class Gmail:
             client_secret=settings.google_client_secret,
             scopes=SCOPES,
         )
-        self.service = build("gmail", "v1", credentials=creds, cache_discovery=False)
-        self.users = self.service.users()
-        self.address = self.users.getProfile(userId="me").execute()["emailAddress"]
-        self.label_ids = self._ensure_labels()
+        # Socket timeout, not a total deadline for the complete operation.
+        # Disable authorization-triggered replay of a request after a 401.
+        self.http = AuthorizedHttp(
+            creds,
+            http=httplib2.Http(timeout=GMAIL_SOCKET_TIMEOUT_SECONDS),
+            max_refresh_attempts=0,
+        )
+        try:
+            self.service = build(
+                "gmail", "v1", http=self.http, cache_discovery=False, num_retries=0
+            )
+            self.users = self.service.users()
+            self.address = self.users.getProfile(userId="me").execute(num_retries=0)[
+                "emailAddress"
+            ]
+            self.label_ids = self._ensure_labels()
+        except Exception:  # noqa: BLE001
+            self.close()
+            raise
+
+    def close(self) -> None:
+        self.http.close()
 
     def _ensure_labels(self) -> dict[str, str]:
-        labels = self.users.labels().list(userId="me").execute().get("labels", [])
+        labels = (
+            self.users.labels()
+            .list(userId="me")
+            .execute(num_retries=0)
+            .get("labels", [])
+        )
         ids = {label["name"]: label["id"] for label in labels}
         for name in (PROCESSED_LABEL, ESCALATED_LABEL):
             if name not in ids:
                 label = (
                     self.users.labels()
                     .create(userId="me", body={"name": name})
-                    .execute()
+                    .execute(num_retries=0)
                 )
                 ids[name] = label["id"]
         return ids
 
-    def list_new_message_ids(self, max_results: int = 10) -> list[str]:
-        response = (
-            self.users.messages()
-            .list(
-                userId="me",
-                q=f"in:inbox -label:{PROCESSED_LABEL}",
-                maxResults=max_results,
-            )
-            .execute()
-        )
-        return [message["id"] for message in response.get("messages", [])]
+    def list_new_message_ids(self, max_results: int = 100) -> list[str]:
+        """Discover every page before processing; max_results is the page size."""
+        if not 1 <= max_results <= 500:
+            raise ValueError("Gmail page size must be between 1 and 500")
+
+        message_ids: dict[str, None] = {}
+        seen_tokens: set[str] = set()
+        page_token = None
+        while True:
+            params = {
+                "userId": "me",
+                "q": f"in:inbox -label:{PROCESSED_LABEL}",
+                "maxResults": max_results,
+            }
+            if page_token is not None:
+                params["pageToken"] = page_token
+            response = self.users.messages().list(**params).execute(num_retries=0)
+            for message in response.get("messages", []):
+                message_ids[message["id"]] = None
+            page_token = response.get("nextPageToken")
+            if not page_token:
+                return list(message_ids)
+            if page_token in seen_tokens:
+                raise GmailPaginationError("Gmail repeated a pagination token")
+            seen_tokens.add(page_token)
 
     def get_message(self, message_id: str) -> dict:
         return (
             self.users.messages()
             .get(userId="me", id=message_id, format="full")
-            .execute()
+            .execute(num_retries=0)
         )
 
     def get_thread(self, thread_id: str) -> dict:
         return (
-            self.users.threads().get(userId="me", id=thread_id, format="full").execute()
+            self.users.threads()
+            .get(userId="me", id=thread_id, format="full")
+            .execute(num_retries=0)
         )
 
     def add_label(self, message_id: str, name: str) -> None:
         self.users.messages().modify(
             userId="me", id=message_id, body={"addLabelIds": [self.label_ids[name]]}
-        ).execute()
+        ).execute(num_retries=0)
 
     def is_escalated(self, thread: dict) -> bool:
         label_id = self.label_ids[ESCALATED_LABEL]
@@ -89,7 +136,7 @@ class Gmail:
         return (
             self.users.messages()
             .send(userId="me", body={"raw": raw, "threadId": message["threadId"]})
-            .execute()
+            .execute(num_retries=0)
         )
 
 
@@ -130,15 +177,29 @@ def strip_quoted(text: str) -> str:
     return "\n".join(lines).strip()
 
 
-def format_thread(thread: dict, own_address: str) -> str:
-    """Render a Gmail thread as plain text, oldest message first."""
-    first = get_headers(thread["messages"][0])
+def format_thread(
+    thread: dict, own_address: str, *, through_message_id: str | None = None
+) -> str:
+    """Render chronological context, stopping at the claimed incoming message."""
+    messages = thread["messages"]
+    if through_message_id is not None:
+        for index, message in enumerate(messages):
+            if message.get("id") == through_message_id:
+                messages = messages[: index + 1]
+                break
+        else:
+            raise ValueError(
+                "Claimed incoming message is missing from its Gmail thread"
+            )
+    if not messages:
+        raise ValueError("Gmail thread has no messages")
+    first = get_headers(messages[0])
     parts = [f"Subject: {first.get('subject', '')}"]
-    for message in thread["messages"]:
+    for message in messages:
         sender = get_headers(message).get("from", "")
         role = (
             "Harbor & Pine support"
-            if own_address.lower() in sender.lower()
+            if parseaddr(sender)[1].casefold() == own_address.casefold()
             else "Customer"
         )
         parts.append(f"{role} ({sender}):\n{strip_quoted(get_body(message))}")

@@ -140,7 +140,7 @@ async def process(
         return "skipped", {"reason": "thread is escalated"}
 
     decision = await decide_with_deadline(
-        format_thread(thread, gmail.address),
+        format_thread(thread, gmail.address, through_message_id=message_id),
         has_attachments(message),
     )
 

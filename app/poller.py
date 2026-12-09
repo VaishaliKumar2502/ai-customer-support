@@ -33,47 +33,50 @@ async def poll_once() -> int:
 
     gmail = Gmail()
 
-    deferred_ids = db.list_due_deferred_message_ids()
+    try:
+        deferred_ids = db.list_due_deferred_message_ids()
 
-    failed_ids = db.list_retryable_failed_message_ids(
-        max_attempts=MAX_ATTEMPTS,
-    )
-
-    new_ids = gmail.list_new_message_ids()
-
-    message_ids = list(
-        dict.fromkeys(
-            [
-                *deferred_ids,
-                *failed_ids,
-                *new_ids,
-            ]
+        failed_ids = db.list_retryable_failed_message_ids(
+            max_attempts=MAX_ATTEMPTS,
         )
-    )
 
-    logger.info(
-        "poll_discovered new=%d deferred=%d failed=%d unique=%d",
-        len(new_ids),
-        len(deferred_ids),
-        len(failed_ids),
-        len(message_ids),
-    )
+        new_ids = gmail.list_new_message_ids()
 
-    for message_id in message_ids:
-        try:
-            await handle_message(
-                gmail,
-                message_id,
+        message_ids = list(
+            dict.fromkeys(
+                [
+                    *deferred_ids,
+                    *failed_ids,
+                    *new_ids,
+                ]
             )
-        # Isolate individual email failures so other messages
-        # can continue processing.
-        except Exception as error:  # noqa: BLE001
-            logger.error(
-                "email_processing_failed error_type=%s",
-                type(error).__name__,
-            )
+        )
 
-    return len(message_ids)
+        logger.info(
+            "poll_discovered new=%d deferred=%d failed=%d unique=%d",
+            len(new_ids),
+            len(deferred_ids),
+            len(failed_ids),
+            len(message_ids),
+        )
+
+        for message_id in message_ids:
+            try:
+                await handle_message(
+                    gmail,
+                    message_id,
+                )
+            # Isolate individual email failures so other messages
+            # can continue processing.
+            except Exception as error:  # noqa: BLE001
+                logger.error(
+                    "email_processing_failed error_type=%s",
+                    type(error).__name__,
+                )
+
+        return len(message_ids)
+    finally:
+        gmail.close()
 
 
 async def main() -> None:

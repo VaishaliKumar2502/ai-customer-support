@@ -351,3 +351,11 @@ async def test_lost_claim_during_completion_prevents_label(
     database.defer_event.assert_not_called()
 
     gmail.add_label.assert_not_called()
+
+
+async def test_processing_uses_claimed_message_context(delivery_environment):
+    gmail, _database = delivery_environment
+    await pipeline.process(gmail, MESSAGE_ID, CLAIM_TOKEN)
+    pipeline.format_thread.assert_called_once_with(
+        gmail.get_thread.return_value, gmail.address, through_message_id=MESSAGE_ID
+    )

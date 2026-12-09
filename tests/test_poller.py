@@ -253,3 +253,12 @@ async def test_deduplicate_all_discovery_sources(
         "failed",
         "new",
     ]
+
+
+async def test_poller_closes_transport_on_discovery_failure(mocked_poller):
+    gmail, _database, handler = mocked_poller
+    gmail.list_new_message_ids.side_effect = TimeoutError("discovery failed")
+    with pytest.raises(TimeoutError):
+        await poller.poll_once()
+    gmail.close.assert_called_once()
+    handler.assert_not_awaited()
