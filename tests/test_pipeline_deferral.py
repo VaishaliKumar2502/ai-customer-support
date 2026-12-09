@@ -6,7 +6,7 @@ import pytest
 from app import pipeline
 from app.ai.quota_controller import QuotaDeferred
 from app.ai.quota_store import QuotaStorageUnavailable
-from app.db import LostEventClaim
+from app.db import LostEventClaim, ThreadDeliveryPending
 
 CLAIM_TOKEN = uuid4()
 
@@ -23,6 +23,8 @@ def mocked_pipeline(monkeypatch):
     fake_db = Mock()
 
     fake_db.LostEventClaim = LostEventClaim
+    fake_db.ThreadDeliveryPending = ThreadDeliveryPending
+    fake_db.get_pending_delivery_result.return_value = None
 
     fake_db.start_event.return_value = {
         "id": EVENT_ID,
@@ -37,8 +39,8 @@ def mocked_pipeline(monkeypatch):
 
     process = AsyncMock(
         return_value=(
-            "processed",
-            {"action": "reply"},
+            "skipped",
+            {"reason": "test skip"},
         )
     )
 
@@ -174,7 +176,7 @@ async def test_completed_email_repairs_gmail_label(
     process.assert_not_awaited()
 
 
-async def test_successful_processing_is_persisted_first(
+async def test_skipped_processing_is_persisted_first(
     mocked_pipeline,
 ):
 
@@ -201,7 +203,7 @@ async def test_successful_processing_is_persisted_first(
     db.defer_event.assert_not_called()
 
 
-async def test_label_failure_does_not_undo_completion(
+async def test_skipped_label_failure_does_not_undo_completion(
     mocked_pipeline,
 ):
 

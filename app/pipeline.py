@@ -1,5 +1,6 @@
 import logging
 from email.utils import parseaddr
+from uuid import uuid4
 
 from app import db
 from app.ai.deferral import build_deferral_plan
@@ -36,9 +37,8 @@ async def handle_message(
             "processed",
             "skipped",
         }:
-            gmail.add_label(
-                message_id,
-                PROCESSED_LABEL,
+            repair_delivery_labels(
+                gmail, message_id, db.get_pending_delivery_result(message_id)
             )
 
         return
@@ -53,6 +53,18 @@ async def handle_message(
             message_id,
             claim_token,
         )
+
+    except db.ThreadDeliveryPending:
+        try:
+            db.defer_event(
+                event_id,
+                reason="thread-delivery-pending",
+                delay_seconds=300,
+                claim_token=claim_token,
+            )
+        except db.LostEventClaim:
+            logger.warning("email_claim_lost event_id=%s", event_id)
+        return
 
     except db.LostEventClaim:
         logger.warning(
@@ -94,26 +106,26 @@ async def handle_message(
 
         raise
 
-    try:
-        db.finish_event(
-            event_id,
-            status,
-            result,
-            claim_token=claim_token,
-        )
+    # Delivered events were already completed atomically with their receipt.
+    # Skipped events have no external send and use the original completion path.
+    if status == "skipped":
+        try:
+            db.finish_event(event_id, status, result, claim_token=claim_token)
+        except db.LostEventClaim:
+            logger.warning("email_completion_claim_lost event_id=%s", event_id)
+            return
+    repair_delivery_labels(gmail, message_id, result if status == "processed" else None)
 
-    except db.LostEventClaim:
-        logger.warning(
-            "email_completion_claim_lost event_id=%s",
-            event_id,
-        )
 
-        return
-
-    gmail.add_label(
-        message_id,
-        PROCESSED_LABEL,
-    )
+def repair_delivery_labels(
+    gmail: Gmail, message_id: str, decision: dict | None
+) -> None:
+    """Apply escalation first; completion is durable even if label writes fail."""
+    if decision is not None and decision.get("action") == "escalate":
+        gmail.add_label(message_id, ESCALATED_LABEL)
+    gmail.add_label(message_id, PROCESSED_LABEL)
+    if decision is not None:
+        db.mark_delivery_labels_applied(message_id)
 
 
 async def process(
@@ -144,22 +156,29 @@ async def process(
         has_attachments(message),
     )
 
-    # Persist delivery intent before the external side effect.
-    db.begin_delivery(
-        message_id,
-        claim_token,
-    )
-
-    sent = gmail.send_reply(
+    # Construct the MIME message before authorizing the irreversible side effect.
+    outbound_message_id = f"<ai-{uuid4().hex}@{gmail.address.rsplit('@', 1)[1]}>"
+    result = decision.model_dump()
+    payload = gmail.prepare_reply(
         message,
         decision.reply,
+        outbound_message_id=outbound_message_id,
     )
-    db.save_message(ticket_id, sent["id"], "out", gmail.address, decision.reply)
-    if decision.action == "escalate":
-        gmail.add_label(message_id, ESCALATED_LABEL)
-        db.update_ticket(
-            ticket_id, "escalated", decision.section, decision.proposed_action
-        )
-    else:
-        db.update_ticket(ticket_id, "answered", decision.section)
-    return "processed", decision.model_dump()
+    db.prepare_delivery(
+        message_id,
+        claim_token,
+        ticket_id=ticket_id,
+        outbound_message_id=outbound_message_id,
+        sender=gmail.address,
+        decision=result,
+    )
+    sent = gmail.send_prepared_reply(payload)
+    if sent.get("threadId") != message["threadId"]:
+        raise ValueError("Gmail receipt has unexpected thread identity")
+    db.confirm_delivery(
+        message_id,
+        outbound_message_id,
+        sent["id"],
+        claim_token=claim_token,
+    )
+    return "processed", result

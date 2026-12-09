@@ -155,3 +155,56 @@ def test_transport_timeout_and_auth_replay_configuration(monkeypatch):
     assert build.call_args.kwargs["num_retries"] == 0
     client.close()
     authorized.close.assert_called_once()
+
+
+def test_prepared_reply_has_durable_identity(client):
+    client.address = "support@example.com"
+    payload = client.prepare_reply(
+        make_message("incoming", "customer@example.com", "question"),
+        "approved answer",
+        outbound_message_id="<outbound@example.com>",
+    )
+    message = BytesParser(policy=policy.default).parsebytes(
+        base64.urlsafe_b64decode(payload["raw"])
+    )
+    assert message["Message-ID"] == "<outbound@example.com>"
+    assert message["From"] == client.address
+    client.users.messages.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "match",
+        "missing",
+        "duplicate",
+        "wrong_sender",
+        "wrong_body",
+        "not_sent",
+        "wrong_thread",
+    ],
+)
+def test_reconciliation_requires_unique_positive_evidence(client, case):
+    client.address = "support@example.com"
+    message = make_message("outbound", client.address, "approved answer")
+    message["labelIds"] = ["SENT"]
+    messages = [message]
+    if case == "missing":
+        messages = []
+    elif case == "duplicate":
+        messages = [message, {**message, "id": "duplicate"}]
+    elif case == "wrong_sender":
+        message["payload"]["headers"][0]["value"] = "other@example.com"
+    elif case == "wrong_body":
+        message["payload"]["body"]["data"] = base64.urlsafe_b64encode(
+            b"other answer"
+        ).decode()
+    elif case == "not_sent":
+        message["labelIds"] = ["INBOX"]
+    elif case == "wrong_thread":
+        message["threadId"] = "other"
+    client.get_thread = Mock(return_value={"messages": messages})
+    assert client.find_sent_reply(
+        "thread-1", "<outbound@example.com>", client.address, "approved answer"
+    ) == ("outbound" if case == "match" else None)
+    client.users.messages.assert_not_called()

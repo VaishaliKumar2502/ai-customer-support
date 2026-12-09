@@ -119,7 +119,9 @@ class Gmail:
         label_id = self.label_ids[ESCALATED_LABEL]
         return any(label_id in m.get("labelIds", []) for m in thread["messages"])
 
-    def send_reply(self, message: dict, body: str) -> dict:
+    def prepare_reply(
+        self, message: dict, body: str, *, outbound_message_id: str | None = None
+    ) -> dict:
         headers = get_headers(message)
         subject = headers.get("subject", "")
         reply = EmailMessage()
@@ -131,13 +133,49 @@ class Gmail:
         reply["References"] = (
             f"{headers.get('references', '')} {headers['message-id']}".strip()
         )
+        if outbound_message_id is not None:
+            reply["Message-ID"] = outbound_message_id
+            reply["From"] = self.address
         reply.set_content(body)
         raw = base64.urlsafe_b64encode(reply.as_bytes()).decode()
+        return {"raw": raw, "threadId": message["threadId"]}
+
+    def send_prepared_reply(self, payload: dict) -> dict:
         return (
-            self.users.messages()
-            .send(userId="me", body={"raw": raw, "threadId": message["threadId"]})
-            .execute(num_retries=0)
+            self.users.messages().send(userId="me", body=payload).execute(num_retries=0)
         )
+
+    def send_reply(self, message: dict, body: str) -> dict:
+        return self.send_prepared_reply(self.prepare_reply(message, body))
+
+    def find_sent_reply(
+        self, thread_id: str, outbound_message_id: str, sender: str, body: str
+    ) -> str | None:
+        """Find one matching sent message; missing or ambiguous evidence is not proof of failure."""
+        if self.address.casefold() != sender.casefold():
+            raise ValueError("Delivery belongs to a different Gmail account")
+        matches = [
+            message
+            for message in self.get_thread(thread_id)["messages"]
+            if get_headers(message).get("message-id", "").strip() == outbound_message_id
+        ]
+        if len(matches) != 1:
+            return None
+        message = matches[0]
+        if message.get("threadId") != thread_id or "SENT" not in message.get(
+            "labelIds", []
+        ):
+            return None
+        if (
+            parseaddr(get_headers(message).get("from", ""))[1].casefold()
+            != sender.casefold()
+        ):
+            return None
+        if get_body(message).replace("\r\n", "\n").rstrip("\n") != body.replace(
+            "\r\n", "\n"
+        ).rstrip("\n"):
+            return None
+        return message.get("id") or None
 
 
 def get_headers(message: dict) -> dict[str, str]:
@@ -150,7 +188,9 @@ def get_body(message: dict) -> str:
     def find_text(part: dict) -> str:
         data = part.get("body", {}).get("data")
         if part.get("mimeType") == "text/plain" and data:
-            return base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+            return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode(
+                "utf-8", errors="replace"
+            )
         for child in part.get("parts", []):
             if text := find_text(child):
                 return text

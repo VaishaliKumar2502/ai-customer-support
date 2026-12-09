@@ -256,6 +256,7 @@ def finish_event(
             WHERE id = %s
 
               AND status = 'processing'
+              AND outbound_message_id IS NULL
 
               AND claim_token = %s
 
@@ -552,3 +553,220 @@ def list_retryable_failed_message_ids(
         ).fetchall()
 
     return [row["gmail_message_id"] for row in rows]
+
+
+class ThreadDeliveryPending(RuntimeError):
+    """A different event on this ticket has unresolved delivery or labels."""
+
+
+def prepare_delivery(
+    gmail_message_id: str,
+    claim_token,
+    *,
+    ticket_id: int,
+    outbound_message_id: str,
+    sender: str,
+    decision: dict,
+) -> None:
+    """Commit the approved payload and authorize one send under the current lease."""
+    if not outbound_message_id or not sender or not decision.get("reply", "").strip():
+        raise ValueError("Incomplete delivery payload")
+    if decision.get("action") not in {"reply", "escalate"}:
+        raise ValueError("Invalid delivery action")
+    with connect() as conn, conn.transaction():
+        event = conn.execute(
+            """SELECT id FROM events WHERE gmail_message_id = %s
+               AND claim_token = %s AND status = 'processing'
+               AND lease_expires_at > clock_timestamp()
+               AND delivery_started_at IS NULL FOR UPDATE""",
+            (gmail_message_id, claim_token),
+        ).fetchone()
+        if event is None:
+            raise LostEventClaim("Email delivery permission denied")
+        ticket = conn.execute(
+            "SELECT id FROM tickets WHERE id = %s FOR UPDATE", (ticket_id,)
+        ).fetchone()
+        if ticket is None:
+            raise ValueError("Delivery ticket does not exist")
+        # Serialize authorization per ticket. Uncertain sends and unapplied
+        # labels must be resolved before another automatic reply on this ticket.
+        pending = conn.execute(
+            """SELECT 1 FROM events WHERE delivery_ticket_id = %s
+               AND id <> %s AND outbound_message_id IS NOT NULL
+               AND labels_applied_at IS NULL AND delivery_review_closed_at IS NULL LIMIT 1""",
+            (ticket_id, event["id"]),
+        ).fetchone()
+        if pending is not None:
+            raise ThreadDeliveryPending("Earlier delivery or labels unresolved")
+        cursor = conn.execute(
+            """UPDATE events SET delivery_started_at = clock_timestamp(),
+                   delivery_ticket_id = %s, outbound_message_id = %s,
+                   delivery_sender = %s, delivery_decision = %s
+               WHERE id = %s AND claim_token = %s AND status = 'processing'
+                   AND lease_expires_at > clock_timestamp()
+                   AND delivery_started_at IS NULL""",
+            (
+                ticket_id,
+                outbound_message_id,
+                sender,
+                Jsonb(decision),
+                event["id"],
+                claim_token,
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise LostEventClaim("Email delivery permission denied")
+
+
+def confirm_delivery(
+    gmail_message_id: str,
+    outbound_message_id: str,
+    sent_id: str,
+    *,
+    claim_token=None,
+) -> bool:
+    """Atomically finalize a confirmed send; review recovery cannot authorize a send."""
+    if (
+        not isinstance(sent_id, str)
+        or not sent_id.strip()
+        or sent_id == gmail_message_id
+    ):
+        raise ValueError("Invalid Gmail delivery receipt")
+    with connect() as conn, conn.transaction():
+        row = conn.execute(
+            """UPDATE events SET status = 'processed', result = delivery_decision,
+                   outbound_gmail_id = %s, delivery_confirmed_at = clock_timestamp(),
+                   processed_at = clock_timestamp(), claim_token = NULL,
+                   lease_expires_at = NULL, error = NULL, review_reason = NULL,
+                   next_attempt_at = NULL, reconcile_after = NULL,
+                   label_retry_after = NULL
+               WHERE gmail_message_id = %s AND outbound_message_id = %s
+                   AND delivery_started_at IS NOT NULL AND outbound_gmail_id IS NULL
+                   AND delivery_review_closed_at IS NULL
+                   AND ((%s::uuid IS NOT NULL AND status = 'processing'
+                         AND claim_token = %s AND lease_expires_at > clock_timestamp())
+                        OR (%s::uuid IS NULL AND status = 'review'
+                            AND review_reason IN ('delivery-outcome-unknown',
+                                                  'abandoned-delivery-unknown')))
+               RETURNING id, delivery_ticket_id, delivery_sender, delivery_decision""",
+            (
+                sent_id,
+                gmail_message_id,
+                outbound_message_id,
+                claim_token,
+                claim_token,
+                claim_token,
+            ),
+        ).fetchone()
+        if row is None:
+            if claim_token is not None:
+                raise LostEventClaim("Delivery completion permission denied")
+            return False
+        decision = row["delivery_decision"]
+        ticket_id = row["delivery_ticket_id"]
+        # No conflict suppression: a receipt collision must roll back completion.
+        conn.execute(
+            """INSERT INTO messages (ticket_id, gmail_message_id, direction, from_address, body)
+               VALUES (%s, %s, 'out', %s, %s)""",
+            (ticket_id, sent_id, row["delivery_sender"], decision["reply"]),
+        )
+        # The event id is registration order, not Gmail arrival order. Do not
+        # let late reconciliation overwrite a later finalized event's ticket.
+        conn.execute(
+            """UPDATE tickets SET status = %s, category = %s, proposed_action = %s,
+                   updated_at = clock_timestamp(), last_delivery_event_id = %s
+               WHERE id = %s AND (last_delivery_event_id IS NULL OR last_delivery_event_id < %s)""",
+            (
+                "escalated" if decision["action"] == "escalate" else "answered",
+                decision.get("section"),
+                decision.get("proposed_action"),
+                row["id"],
+                ticket_id,
+                row["id"],
+            ),
+        )
+        return True
+
+
+def get_pending_delivery_result(gmail_message_id: str) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            """SELECT result FROM events WHERE gmail_message_id = %s
+               AND status = 'processed' AND outbound_message_id IS NOT NULL
+               AND labels_applied_at IS NULL""",
+            (gmail_message_id,),
+        ).fetchone()
+        return row["result"] if row else None
+
+
+def mark_delivery_labels_applied(gmail_message_id: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            """UPDATE events SET labels_applied_at = clock_timestamp(), label_retry_after = NULL
+               WHERE gmail_message_id = %s AND status = 'processed'
+                   AND outbound_message_id IS NOT NULL AND labels_applied_at IS NULL""",
+            (gmail_message_id,),
+        )
+
+
+def take_due_delivery_reviews(limit: int = 10) -> list[dict]:
+    """Schedule bounded, read-only recovery work; unresolved sends stay in review."""
+    if not 1 <= limit <= 100:
+        raise ValueError("Invalid recovery batch size")
+    with connect() as conn:
+        return conn.execute(
+            """WITH due AS (
+                   SELECT id FROM events WHERE status = 'review'
+                     AND review_reason IN ('delivery-outcome-unknown', 'abandoned-delivery-unknown')
+                     AND outbound_message_id IS NOT NULL
+                     AND delivery_review_closed_at IS NULL
+                     AND (reconcile_after IS NULL OR reconcile_after <= clock_timestamp())
+                   ORDER BY reconcile_after NULLS FIRST, id LIMIT %s FOR UPDATE SKIP LOCKED
+               )
+               UPDATE events e SET reconcile_after = clock_timestamp() + interval '5 minutes'
+               FROM due, tickets t WHERE e.id = due.id AND t.id = e.delivery_ticket_id
+               RETURNING e.gmail_message_id, e.outbound_message_id, e.delivery_sender,
+                         e.delivery_decision, t.gmail_thread_id""",
+            (limit,),
+        ).fetchall()
+
+
+def take_due_delivery_labels(limit: int = 10) -> list[dict]:
+    """Repair labels even if an incoming email is no longer in the inbox."""
+    if not 1 <= limit <= 100:
+        raise ValueError("Invalid label batch size")
+    with connect() as conn:
+        return conn.execute(
+            """WITH due AS (
+                   SELECT id FROM events WHERE status = 'processed'
+                     AND outbound_message_id IS NOT NULL AND labels_applied_at IS NULL
+                     AND (label_retry_after IS NULL OR label_retry_after <= clock_timestamp())
+                   ORDER BY label_retry_after NULLS FIRST, id LIMIT %s FOR UPDATE SKIP LOCKED
+               )
+               UPDATE events e SET label_retry_after = clock_timestamp() + interval '5 minutes'
+               FROM due WHERE e.id = due.id RETURNING e.gmail_message_id, e.result""",
+            (limit,),
+        ).fetchall()
+
+
+def close_delivery_review(gmail_message_id: str, note: str) -> bool:
+    """Record manual handling without asserting delivery or enabling an automated resend.
+
+    Operators must stop all pollers and independently resolve the customer's case first.
+    """
+    note = note.strip()
+    if not note or len(note) > 500:
+        raise ValueError(
+            "A non-empty review note of at most 500 characters is required"
+        )
+    with connect() as conn:
+        cursor = conn.execute(
+            """UPDATE events SET delivery_review_closed_at = clock_timestamp(),
+                   delivery_review_note = %s, reconcile_after = NULL
+               WHERE gmail_message_id = %s AND status = 'review'
+                   AND review_reason IN ('delivery-outcome-unknown', 'abandoned-delivery-unknown',
+                                         'legacy-delivery-outcome-unknown')
+                   AND delivery_review_closed_at IS NULL""",
+            (note, gmail_message_id),
+        )
+        return cursor.rowcount == 1

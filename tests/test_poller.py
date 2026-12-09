@@ -42,6 +42,8 @@ def mocked_poller(monkeypatch):
         handler,
     )
 
+    monkeypatch.setattr(poller, "reconcile_deliveries", Mock())
+
     return gmail, database, handler
 
 

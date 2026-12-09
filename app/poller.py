@@ -9,6 +9,7 @@ from app.pipeline import (
     MAX_ATTEMPTS,
     handle_message,
 )
+from app.reconciliation import reconcile_deliveries
 
 logging.basicConfig(
     level=logging.INFO,
@@ -34,6 +35,7 @@ async def poll_once() -> int:
     gmail = Gmail()
 
     try:
+        reconcile_deliveries(gmail)
         deferred_ids = db.list_due_deferred_message_ids()
 
         failed_ids = db.list_retryable_failed_message_ids(
