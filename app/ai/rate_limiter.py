@@ -10,6 +10,8 @@ from pydantic_ai import ModelRequestContext, RunContext
 from pydantic_ai.capabilities import (
     AbstractCapability,
     CapabilityOrdering,
+    ModelFallback,
+    RetryOnModelErrors,
 )
 from pydantic_ai.messages import ModelResponse
 
@@ -106,9 +108,12 @@ class RateLimitCapability(AbstractCapability[Any]):
         limiter: SlidingWindowRateLimiter | None = None,
         quota_controller=None,
         token_estimator=None,
+        *,
+        admission_in_fallback: bool = False,
     ):
 
         self.limiter = limiter
+        self.admission_in_fallback = admission_in_fallback
 
         self.quota_controller = (
             quota_controller
@@ -125,6 +130,7 @@ class RateLimitCapability(AbstractCapability[Any]):
 
         return CapabilityOrdering(
             position="innermost",
+            wrapped_by=(ModelFallback, RetryOnModelErrors),
         )
 
     async def prepare_model_request(
@@ -133,13 +139,20 @@ class RateLimitCapability(AbstractCapability[Any]):
         request_context: ModelRequestContext,
     ) -> ModelRequestContext:
 
+        if not self.admission_in_fallback:
+            await self.admit(request_context)
+
+        return request_context
+
+    async def admit(self, request_context: ModelRequestContext) -> None:
+        """Reserve capacity exactly once before a provider attempt."""
         model_id = request_context.model.model_id
 
         # Explicitly injected limiter for isolated tests.
         if self.limiter is not None:
             await self.limiter.acquire(model_id)
 
-            return request_context
+            return
 
         if settings.ai_quota_backend == "postgres":
             input_tokens = self.token_estimator(request_context)
@@ -151,8 +164,6 @@ class RateLimitCapability(AbstractCapability[Any]):
 
         else:
             await shared_rate_limiter.acquire(model_id)
-
-        return request_context
 
     async def on_model_request_error(
         self,
