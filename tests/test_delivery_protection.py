@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 
 from app import pipeline
-from app.db import LostEventClaim
+from app.db import LostEventClaim, ThreadDeliveryPending
 
 pytestmark = pytest.mark.asyncio
 
@@ -30,13 +30,16 @@ def delivery_environment(monkeypatch):
 
     gmail.is_escalated.return_value = False
 
-    gmail.send_reply.return_value = {
+    gmail.send_prepared_reply.return_value = {
         "id": "test-outgoing-message",
+        "threadId": "test-thread",
     }
 
     database = Mock()
 
     database.LostEventClaim = LostEventClaim
+    database.ThreadDeliveryPending = ThreadDeliveryPending
+    database.get_pending_delivery_result.return_value = None
 
     database.upsert_ticket.return_value = 123
 
@@ -56,6 +59,9 @@ def delivery_environment(monkeypatch):
 
     decision.model_dump.return_value = {
         "action": "reply",
+        "reply": decision.reply,
+        "section": decision.section,
+        "proposed_action": None,
     }
 
     monkeypatch.setattr(
@@ -121,7 +127,9 @@ async def test_delivery_intent_saved_before_gmail_send(
 
     operations = []
 
-    database.begin_delivery.side_effect = lambda *args: operations.append("reserve")
+    database.prepare_delivery.side_effect = lambda *args, **kwargs: operations.append(
+        "reserve"
+    )
 
     def send(*args):
 
@@ -129,9 +137,10 @@ async def test_delivery_intent_saved_before_gmail_send(
 
         return {
             "id": "outgoing",
+            "threadId": "test-thread",
         }
 
-    gmail.send_reply.side_effect = send
+    gmail.send_prepared_reply.side_effect = send
 
     status, _result = await pipeline.process(
         gmail,
@@ -141,14 +150,23 @@ async def test_delivery_intent_saved_before_gmail_send(
 
     assert status == "processed"
 
-    assert operations == [
-        "reserve",
-        "send",
-    ]
-
-    database.begin_delivery.assert_called_once_with(
+    assert operations == ["reserve", "send"]
+    assert (
+        database.prepare_delivery.call_args.kwargs["decision"]["reply"]
+        == "Thank you for contacting us."
+    )
+    database.confirm_delivery.assert_called_once_with(
         MESSAGE_ID,
-        CLAIM_TOKEN,
+        database.prepare_delivery.call_args.kwargs["outbound_message_id"],
+        "outgoing",
+        claim_token=CLAIM_TOKEN,
+    )
+
+    database.prepare_delivery.assert_called_once()
+    assert database.prepare_delivery.call_args.args == (MESSAGE_ID, CLAIM_TOKEN)
+    assert (
+        database.prepare_delivery.call_args.kwargs["outbound_message_id"]
+        == (gmail.prepare_reply.call_args.kwargs["outbound_message_id"])
     )
 
 
@@ -158,7 +176,7 @@ async def test_delivery_permission_failure_prevents_send(
 
     gmail, database = delivery_environment
 
-    database.begin_delivery.side_effect = RuntimeError("Database unavailable")
+    database.prepare_delivery.side_effect = RuntimeError("Database unavailable")
 
     with pytest.raises(
         RuntimeError,
@@ -170,7 +188,7 @@ async def test_delivery_permission_failure_prevents_send(
             CLAIM_TOKEN,
         )
 
-    gmail.send_reply.assert_not_called()
+    gmail.send_prepared_reply.assert_not_called()
 
 
 async def test_ai_failure_does_not_begin_delivery(
@@ -193,9 +211,9 @@ async def test_ai_failure_does_not_begin_delivery(
             CLAIM_TOKEN,
         )
 
-    database.begin_delivery.assert_not_called()
+    database.prepare_delivery.assert_not_called()
 
-    gmail.send_reply.assert_not_called()
+    gmail.send_prepared_reply.assert_not_called()
 
 
 # --------------------------------------------------
@@ -209,7 +227,7 @@ async def test_ambiguous_gmail_failure_is_recorded(
 
     gmail, database = delivery_environment
 
-    gmail.send_reply.side_effect = TimeoutError("Gmail response unavailable")
+    gmail.send_prepared_reply.side_effect = TimeoutError("Gmail response unavailable")
 
     with pytest.raises(TimeoutError):
         await pipeline.handle_message(
@@ -217,9 +235,11 @@ async def test_ambiguous_gmail_failure_is_recorded(
             MESSAGE_ID,
         )
 
-    database.begin_delivery.assert_called_once_with(
-        MESSAGE_ID,
-        CLAIM_TOKEN,
+    database.prepare_delivery.assert_called_once()
+    assert database.prepare_delivery.call_args.args == (MESSAGE_ID, CLAIM_TOKEN)
+    assert (
+        database.prepare_delivery.call_args.kwargs["outbound_message_id"]
+        == (gmail.prepare_reply.call_args.kwargs["outbound_message_id"])
     )
 
     database.fail_event.assert_called_once_with(
@@ -266,7 +286,7 @@ async def test_exhausted_attempts_not_labelled_processed(
 
     gmail.add_label.assert_not_called()
 
-    gmail.send_reply.assert_not_called()
+    gmail.send_prepared_reply.assert_not_called()
 
 
 async def test_review_event_is_not_reprocessed(
@@ -286,7 +306,7 @@ async def test_review_event_is_not_reprocessed(
 
     gmail.get_message.assert_not_called()
 
-    gmail.send_reply.assert_not_called()
+    gmail.send_prepared_reply.assert_not_called()
 
     gmail.add_label.assert_not_called()
 
@@ -302,7 +322,7 @@ async def test_lost_claim_prevents_delivery(
 
     gmail, database = delivery_environment
 
-    database.begin_delivery.side_effect = LostEventClaim(
+    database.prepare_delivery.side_effect = LostEventClaim(
         "Email delivery permission denied"
     )
 
@@ -311,12 +331,14 @@ async def test_lost_claim_prevents_delivery(
         MESSAGE_ID,
     )
 
-    database.begin_delivery.assert_called_once_with(
-        MESSAGE_ID,
-        CLAIM_TOKEN,
+    database.prepare_delivery.assert_called_once()
+    assert database.prepare_delivery.call_args.args == (MESSAGE_ID, CLAIM_TOKEN)
+    assert (
+        database.prepare_delivery.call_args.kwargs["outbound_message_id"]
+        == (gmail.prepare_reply.call_args.kwargs["outbound_message_id"])
     )
 
-    gmail.send_reply.assert_not_called()
+    gmail.send_prepared_reply.assert_not_called()
 
     database.fail_event.assert_not_called()
 
@@ -333,7 +355,7 @@ async def test_lost_claim_during_completion_prevents_label(
 
     gmail, database = delivery_environment
 
-    database.finish_event.side_effect = LostEventClaim(
+    database.confirm_delivery.side_effect = LostEventClaim(
         "Event completion permission denied"
     )
 
@@ -342,12 +364,108 @@ async def test_lost_claim_during_completion_prevents_label(
         MESSAGE_ID,
     )
 
-    gmail.send_reply.assert_called_once()
+    gmail.send_prepared_reply.assert_called_once()
 
-    database.finish_event.assert_called_once()
+    database.confirm_delivery.assert_called_once()
+    database.finish_event.assert_not_called()
 
     database.fail_event.assert_not_called()
 
     database.defer_event.assert_not_called()
 
     gmail.add_label.assert_not_called()
+
+
+async def test_processing_uses_claimed_message_context(delivery_environment):
+    gmail, _database = delivery_environment
+    await pipeline.process(gmail, MESSAGE_ID, CLAIM_TOKEN)
+    pipeline.format_thread.assert_called_once_with(
+        gmail.get_thread.return_value, gmail.address, through_message_id=MESSAGE_ID
+    )
+
+
+async def test_confirmed_send_is_persisted_before_labels(delivery_environment):
+    gmail, database = delivery_environment
+    calls = []
+    database.confirm_delivery.side_effect = lambda *args, **kwargs: calls.append(
+        "confirm"
+    )
+    gmail.add_label.side_effect = lambda *args: calls.append("label")
+    await pipeline.handle_message(gmail, MESSAGE_ID)
+    assert calls == ["confirm", "label"]
+    database.finish_event.assert_not_called()
+    database.mark_delivery_labels_applied.assert_called_once_with(MESSAGE_ID)
+
+
+async def test_label_failure_after_confirmed_send_does_not_mark_failed(
+    delivery_environment,
+):
+    gmail, database = delivery_environment
+    gmail.add_label.side_effect = TimeoutError("label update failed")
+    with pytest.raises(TimeoutError):
+        await pipeline.handle_message(gmail, MESSAGE_ID)
+    database.confirm_delivery.assert_called_once()
+    database.fail_event.assert_not_called()
+    database.mark_delivery_labels_applied.assert_not_called()
+    gmail.send_prepared_reply.assert_called_once()
+
+
+async def test_unresolved_thread_defers_without_sending(delivery_environment):
+    gmail, database = delivery_environment
+    database.prepare_delivery.side_effect = ThreadDeliveryPending("prior send")
+    await pipeline.handle_message(gmail, MESSAGE_ID)
+    database.defer_event.assert_called_once_with(
+        100,
+        reason="thread-delivery-pending",
+        delay_seconds=300,
+        claim_token=CLAIM_TOKEN,
+    )
+    gmail.send_prepared_reply.assert_not_called()
+    database.fail_event.assert_not_called()
+
+
+async def test_wrong_thread_receipt_is_not_confirmed(delivery_environment):
+    gmail, database = delivery_environment
+    gmail.send_prepared_reply.return_value = {"id": "sent", "threadId": "wrong"}
+    with pytest.raises(ValueError, match="thread identity"):
+        await pipeline.handle_message(gmail, MESSAGE_ID)
+    database.confirm_delivery.assert_not_called()
+    database.fail_event.assert_called_once()
+    gmail.send_prepared_reply.assert_called_once()
+
+
+async def test_cancelled_send_drains_before_worker_exits(delivery_environment):
+    import asyncio
+    import threading
+
+    gmail, database = delivery_environment
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def send(_payload):
+        started.set()
+        if not release.wait(5):
+            raise TimeoutError("Test failed to release send")
+        finished.set()
+        return {"id": "outgoing", "threadId": "test-thread"}
+
+    gmail.send_prepared_reply.side_effect = send
+    task = asyncio.create_task(pipeline.handle_message(gmail, MESSAGE_ID))
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        database.prepare_delivery.assert_called_once()
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert finished.is_set()
+        gmail.send_prepared_reply.assert_called_once()
+        database.confirm_delivery.assert_not_called()
+        database.fail_event.assert_not_called()
+        gmail.add_label.assert_not_called()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
