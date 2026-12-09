@@ -91,3 +91,36 @@ def test_pending_labels_repaired_independently_of_inbox(environment, monkeypatch
     reconciliation.reconcile_deliveries(gmail)
     repair.assert_called_once_with(gmail, "archived", row["delivery_decision"])
     gmail.send_prepared_reply.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_async_reconciliation_stops_between_rows_on_cancellation(environment):
+    import asyncio
+    import threading
+
+    database, gmail, row = environment
+    database.take_due_delivery_reviews.return_value = [row, dict(row)]
+    started = threading.Event()
+    release = threading.Event()
+
+    def find(*args):
+        started.set()
+        if not release.wait(5):
+            raise TimeoutError("Test did not release lookup")
+        return None
+
+    gmail.find_sent_reply.side_effect = find
+    task = asyncio.create_task(reconciliation.reconcile_deliveries_async(gmail))
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        gmail.find_sent_reply.assert_called_once()
+        database.take_due_delivery_labels.assert_not_called()
+        gmail.send_prepared_reply.assert_not_called()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)

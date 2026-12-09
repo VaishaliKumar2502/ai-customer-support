@@ -20,7 +20,7 @@ class GmailPaginationError(RuntimeError):
 
 
 class Gmail:
-    def __init__(self) -> None:
+    def __init__(self, *, expected_address: str | None = None) -> None:
         creds = Credentials(
             token=None,
             refresh_token=settings.google_refresh_token,
@@ -44,6 +44,11 @@ class Gmail:
             self.address = self.users.getProfile(userId="me").execute(num_retries=0)[
                 "emailAddress"
             ]
+            if (
+                expected_address is not None
+                and self.address.casefold() != expected_address.casefold()
+            ):
+                raise ValueError("Unexpected Gmail account; refusing to modify labels")
             self.label_ids = self._ensure_labels()
         except Exception:  # noqa: BLE001
             self.close()

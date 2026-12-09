@@ -42,7 +42,7 @@ def mocked_poller(monkeypatch):
         handler,
     )
 
-    monkeypatch.setattr(poller, "reconcile_deliveries", Mock())
+    monkeypatch.setattr(poller, "reconcile_deliveries_async", AsyncMock())
 
     return gmail, database, handler
 
@@ -264,3 +264,37 @@ async def test_poller_closes_transport_on_discovery_failure(mocked_poller):
         await poller.poll_once()
     gmail.close.assert_called_once()
     handler.assert_not_awaited()
+
+
+async def test_cancelled_discovery_drains_before_transport_close(mocked_poller):
+    import asyncio
+    import threading
+
+    gmail, _database, handler = mocked_poller
+    started = threading.Event()
+    release = threading.Event()
+    operations = []
+
+    def discover():
+        started.set()
+        if not release.wait(5):
+            raise TimeoutError("Test did not release discovery")
+        operations.append("discovery-finished")
+        return ["incoming"]
+
+    gmail.list_new_message_ids.side_effect = discover
+    gmail.close.side_effect = lambda: operations.append("closed")
+    task = asyncio.create_task(poller.poll_once())
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        gmail.close.assert_not_called()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert operations == ["discovery-finished", "closed"]
+        handler.assert_not_awaited()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)

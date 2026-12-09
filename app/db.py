@@ -1,3 +1,4 @@
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import psycopg
@@ -12,7 +13,32 @@ class LostEventClaim(RuntimeError):
 
 
 def connect() -> psycopg.Connection:
-    return psycopg.connect(settings.database_url, autocommit=True, row_factory=dict_row)
+    # Session settings are not guaranteed to persist through a transaction pooler.
+    # Supabase documents session-level timeouts for direct/session connections.
+    target = urlsplit(settings.database_url)
+    host = target.hostname or ""
+    if target.port == 6543 and host.endswith((".pooler.supabase.com", ".supabase.co")):
+        raise ValueError("Use a Supabase direct or session-pooler database connection")
+    conn = psycopg.connect(
+        settings.database_url,
+        autocommit=True,
+        row_factory=dict_row,
+        connect_timeout=settings.db_connect_timeout_seconds,
+    )
+    try:
+        conn.execute(
+            """SELECT set_config('statement_timeout', %s, false),
+                      set_config('lock_timeout', %s, false)""",
+            (
+                str(settings.db_statement_timeout_seconds * 1000),
+                str(settings.db_lock_timeout_seconds * 1000),
+            ),
+        )
+    except BaseException:
+        # Close a connection that could not be initialized, including on shutdown.
+        conn.close()
+        raise
+    return conn
 
 
 def start_event(

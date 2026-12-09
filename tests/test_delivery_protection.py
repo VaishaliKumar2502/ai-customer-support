@@ -432,3 +432,40 @@ async def test_wrong_thread_receipt_is_not_confirmed(delivery_environment):
     database.confirm_delivery.assert_not_called()
     database.fail_event.assert_called_once()
     gmail.send_prepared_reply.assert_called_once()
+
+
+async def test_cancelled_send_drains_before_worker_exits(delivery_environment):
+    import asyncio
+    import threading
+
+    gmail, database = delivery_environment
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def send(_payload):
+        started.set()
+        if not release.wait(5):
+            raise TimeoutError("Test failed to release send")
+        finished.set()
+        return {"id": "outgoing", "threadId": "test-thread"}
+
+    gmail.send_prepared_reply.side_effect = send
+    task = asyncio.create_task(pipeline.handle_message(gmail, MESSAGE_ID))
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        database.prepare_delivery.assert_called_once()
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert finished.is_set()
+        gmail.send_prepared_reply.assert_called_once()
+        database.confirm_delivery.assert_not_called()
+        database.fail_event.assert_not_called()
+        gmail.add_label.assert_not_called()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)

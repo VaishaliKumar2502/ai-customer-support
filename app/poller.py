@@ -1,15 +1,17 @@
 import asyncio
 import logging
+import signal
 
 from app import db
 from app.ai.quota_controller import shared_quota_controller
+from app.blocking_io import blocking_resource, run_blocking
 from app.config import settings
 from app.gmail import Gmail
 from app.pipeline import (
     MAX_ATTEMPTS,
     handle_message,
 )
-from app.reconciliation import reconcile_deliveries
+from app.reconciliation import reconcile_deliveries_async
 
 logging.basicConfig(
     level=logging.INFO,
@@ -21,7 +23,8 @@ logger = logging.getLogger("poller")
 
 async def poll_once() -> int:
 
-    recovered = db.recover_expired_events(
+    recovered = await run_blocking(
+        db.recover_expired_events,
         max_attempts=MAX_ATTEMPTS,
         limit=settings.worker_recovery_batch_size,
     )
@@ -32,17 +35,16 @@ async def poll_once() -> int:
             recovered,
         )
 
-    gmail = Gmail()
+    async with blocking_resource(Gmail) as gmail:
+        await reconcile_deliveries_async(gmail)
+        deferred_ids = await run_blocking(db.list_due_deferred_message_ids)
 
-    try:
-        reconcile_deliveries(gmail)
-        deferred_ids = db.list_due_deferred_message_ids()
-
-        failed_ids = db.list_retryable_failed_message_ids(
+        failed_ids = await run_blocking(
+            db.list_retryable_failed_message_ids,
             max_attempts=MAX_ATTEMPTS,
         )
 
-        new_ids = gmail.list_new_message_ids()
+        new_ids = await run_blocking(gmail.list_new_message_ids)
 
         message_ids = list(
             dict.fromkeys(
@@ -77,8 +79,6 @@ async def poll_once() -> int:
                 )
 
         return len(message_ids)
-    finally:
-        gmail.close()
 
 
 async def main() -> None:
@@ -142,5 +142,24 @@ async def main() -> None:
         await asyncio.sleep(settings.poll_interval_seconds)
 
 
+async def run_worker() -> None:
+    """Handle SIGTERM gracefully on the macOS/Linux deployment target."""
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    if task is None:
+        raise RuntimeError("Worker must run in an asyncio task")
+    loop.add_signal_handler(signal.SIGTERM, task.cancel)
+    try:
+        await main()
+    except asyncio.CancelledError:
+        logger.info("poller_shutdown_complete")
+        raise
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(run_worker())
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass

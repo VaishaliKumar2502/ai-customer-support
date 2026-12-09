@@ -137,6 +137,11 @@ class Settings(BaseSettings):
         ge=1,
     )
 
+    # Synchronous database I/O (direct connection or session pooler).
+    db_connect_timeout_seconds: int = Field(default=5, ge=2, le=60)
+    db_statement_timeout_seconds: int = Field(default=15, ge=1, le=120)
+    db_lock_timeout_seconds: int = Field(default=5, ge=1, le=120)
+
     # Email worker ownership
     worker_lease_seconds: int = Field(
         default=900,

@@ -208,3 +208,19 @@ def test_reconciliation_requires_unique_positive_evidence(client, case):
         "thread-1", "<outbound@example.com>", client.address, "approved answer"
     ) == ("outbound" if case == "match" else None)
     client.users.messages.assert_not_called()
+
+
+def test_expected_account_mismatch_closes_before_label_changes(monkeypatch):
+    transport = Mock()
+    build = Mock()
+    users = build.return_value.users.return_value
+    users.getProfile.return_value.execute.return_value = {
+        "emailAddress": "wrong@example.com"
+    }
+    monkeypatch.setattr(gmail_module.httplib2, "Http", Mock())
+    monkeypatch.setattr(gmail_module, "AuthorizedHttp", Mock(return_value=transport))
+    monkeypatch.setattr(gmail_module, "build", build)
+    with pytest.raises(ValueError, match="Unexpected Gmail account"):
+        Gmail(expected_address="support@example.com")
+    users.labels.assert_not_called()
+    transport.close.assert_called_once()

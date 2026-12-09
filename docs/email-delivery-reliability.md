@@ -46,3 +46,5 @@ Closure keeps the event in review with an audited closure timestamp and note; it
 ## Tests and remaining verification
 
 Offline tests cover the pipeline's ordering, lost claims, transport ambiguity, message identity and positive-only reconciliation. Isolated database tests cover persisted payload, transaction rollback, worker expiry, repeat confirmation, blocking unresolved tickets, durable label repair, legacy records and manual closure. Live Gmail Message-ID preservation, response receipt/thread matching, label visibility and end-to-end crash-recovery testing are still required in a controlled mailbox. Operation-wide deadlines, synchronous I/O isolation and deployment/monitoring remain Step 4C or later.
+
+Step 4C implementation and controlled verification instructions: [Worker execution](worker-execution.md).
