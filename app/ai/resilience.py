@@ -1,9 +1,11 @@
 import logging
+import math
 import re
+from dataclasses import dataclass
 from time import perf_counter
 from typing import Any
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, ModelRequestContext, RunContext
 from pydantic_ai.capabilities import (
     TRANSIENT_MODEL_ERRORS,
     ModelFallback,
@@ -47,6 +49,88 @@ FALLBACK_ERRORS = (
 )
 
 
+# These are model-keyed denials in the current PostgreSQL schema.
+# Admission timeouts and oversized requests must not trigger fallback.
+MODEL_QUOTA_REASONS = frozenset({"rpm", "tpm", "cooldown", "daily-quota"})
+
+
+def is_model_quota_denial(error: Exception) -> bool:
+    return isinstance(error, QuotaDeferred) and error.reason in MODEL_QUOTA_REASONS
+
+
+@dataclass(init=False)
+class QuotaAwareModelFallback(ModelFallback[Any]):
+    """Route pre-provider admission denials through the SDK fallback chain."""
+
+    admission: RateLimitCapability
+
+    def __init__(self, fallback_model, admission: RateLimitCapability):
+        super().__init__(
+            fallback_model,
+            fallback_on=[*FALLBACK_ERRORS, is_model_quota_denial],
+        )
+        self.admission = admission
+
+    async def prepare_model_request(
+        self,
+        ctx: RunContext[Any],
+        request_context: ModelRequestContext,
+    ) -> ModelRequestContext:
+        request_context = await super().prepare_model_request(ctx, request_context)
+        try:
+            await self.admission.admit(request_context)
+        except QuotaDeferred as error:
+            if not is_model_quota_denial(error):
+                raise
+
+            logger.info(
+                "ai_quota_fallback_candidate model=%s reason=%s retry_after=%s",
+                error.model_id,
+                error.reason,
+                error.retry_after,
+            )
+            # Preparation errors do not automatically enter the SDK's error
+            # hooks. Explicitly let ModelFallback advance its per-run chain.
+            # This raises RetryModelRequest or FallbackExceptionGroup; no
+            # denied provider request is sent.
+            await super().on_model_request_error(
+                ctx, request_context=request_context, error=error
+            )
+            raise RuntimeError("Unexpected recovery from quota admission denial")
+
+        return request_context
+
+
+def quota_deferral_from_group(error: FallbackExceptionGroup) -> QuotaDeferred | None:
+    """Preserve temporary local quota failures when the fallback chain ends."""
+    failures = error.exceptions
+    if not any(is_model_quota_denial(item) for item in failures):
+        return None
+    if not all(
+        is_model_quota_denial(item) or isinstance(item, FALLBACK_ERRORS)
+        for item in failures
+    ):
+        return None
+
+    # Local reservations are model-specific, so retry when the earliest
+    # candidate might be available. For mixed provider failures, conservatively
+    # honor the longest delay because provider quota scope may be shared.
+    # Missing hints use the existing default.
+    delays = []
+    for item in failures:
+        delay = getattr(item, "retry_after", None)
+        if not isinstance(delay, (int, float)) or not math.isfinite(delay) or delay < 0:
+            delay = settings.ai_deferral_default_seconds
+        delays.append(delay)
+
+    delay = (
+        min(delays)
+        if all(is_model_quota_denial(item) for item in failures)
+        else max(delays)
+    )
+    return QuotaDeferred("fallback-chain", "model-quota-unavailable", delay)
+
+
 def build_capabilities(fallback_model):
     """Build shared production resilience capabilities."""
 
@@ -59,16 +143,26 @@ def build_capabilities(fallback_model):
         )
     ]
 
-    if settings.ai_fallback_enabled and fallback_model:
-        capabilities.append(
-            ModelFallback(
-                fallback_model,
-                fallback_on=FALLBACK_ERRORS,
-            )
-        )
+    fallback_enabled = bool(settings.ai_fallback_enabled and fallback_model)
+    quota_aware_fallback = fallback_enabled and settings.ai_quota_backend == "postgres"
+    limiter = (
+        RateLimitCapability(admission_in_fallback=quota_aware_fallback)
+        if settings.ai_rate_limit_enabled
+        else None
+    )
 
-    if settings.ai_rate_limit_enabled:
-        capabilities.append(RateLimitCapability())
+    if fallback_enabled:
+        if limiter is not None and quota_aware_fallback:
+            capabilities.append(QuotaAwareModelFallback(fallback_model, limiter))
+        else:
+            capabilities.append(
+                ModelFallback(fallback_model, fallback_on=FALLBACK_ERRORS)
+            )
+
+    if limiter is not None:
+        # The separate limiter still observes provider errors and successful
+        # responses before retry/fallback. Admission is delegated only once.
+        capabilities.append(limiter)
 
     return capabilities
 
@@ -233,6 +327,16 @@ async def run_agent(
             getattr(error, "attempts", []),
             operation,
         )
+
+        if isinstance(error, FallbackExceptionGroup):
+            deferred = quota_deferral_from_group(error)
+            if deferred is not None:
+                logger.warning(
+                    "ai_quota_chain_deferred operation=%s retry_after=%s",
+                    operation,
+                    deferred.retry_after,
+                )
+                raise deferred from error
 
         # Log error category without exposing email content
         # or complete provider request/response bodies.
