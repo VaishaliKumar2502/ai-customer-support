@@ -2,6 +2,7 @@ import asyncio
 import logging
 
 from app import db
+from app.ai.quota_controller import shared_quota_controller
 from app.config import settings
 from app.gmail import Gmail
 from app.pipeline import (
@@ -93,7 +94,9 @@ async def main() -> None:
                 and monotonic() >= next_cleanup_at
             ):
                 try:
-                    deleted = db.cleanup_expired_quota_attempts()
+                    deleted = (
+                        await shared_quota_controller.store.cleanup_expired_attempts()
+                    )
 
                     logger.info(
                         "quota_cleanup deleted=%d",
