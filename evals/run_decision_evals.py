@@ -70,6 +70,62 @@ async def evaluate_cases(
             break
 
 
+class KnowledgeVerificationError(RuntimeError):
+    """Knowledge cannot be verified against the reviewed snapshot."""
+
+
+async def verify_live_knowledge(
+    expected: dict[str, str],
+    load: Callable[[], dict[str, str]],
+    transient_errors: tuple[type[Exception], ...],
+    *,
+    attempts: int = 3,
+    pause_seconds: float = 2.0,
+) -> None:
+    """Retry read-only connectivity failures; never retry a content mismatch."""
+    if attempts < 1:
+        raise ValueError("At least one verification attempt is required")
+    for attempt in range(attempts):
+        try:
+            actual = await asyncio.to_thread(load)
+        except transient_errors as error:
+            if attempt == attempts - 1:
+                raise KnowledgeVerificationError(
+                    f"Knowledge database unavailable ({type(error).__name__})"
+                ) from error
+            logging.getLogger(__name__).warning(
+                "knowledge_verification_retry attempt=%s error_type=%s",
+                attempt + 1,
+                type(error).__name__,
+            )
+            await asyncio.sleep(pause_seconds * (2**attempt))
+        except ValueError as error:
+            raise KnowledgeVerificationError("Invalid live knowledge") from error
+        else:
+            if actual != expected:
+                raise KnowledgeVerificationError("Live knowledge differs from snapshot")
+            return
+
+
+def report_gate(
+    metrics: dict,
+    *,
+    complete: bool,
+    evidence_required: bool,
+    knowledge_verified: bool,
+    verification_error: str | None,
+) -> dict:
+    gate = quality_gate(metrics, complete=complete)
+    if verification_error:
+        return {"status": "failed", "failures": [*gate["failures"], verification_error]}
+    if evidence_required and not knowledge_verified:
+        return {
+            "status": "not_evaluated",
+            "failures": [*gate["failures"], "Knowledge verification incomplete"],
+        }
+    return gate
+
+
 def write_report(path: Path, report: dict) -> None:
     # Replace atomically so an interruption does not leave a truncated report.
     with tempfile.NamedTemporaryFile(
@@ -111,6 +167,8 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
         raise ValueError("Live evaluation requires explicit authorization and output")
 
     # Import live dependencies only after explicit CLI authorization.
+    from psycopg import OperationalError
+
     from app.ai.quota_controller import QuotaDeferred
     from app.ai.quota_store import QuotaStorageUnavailable
     from app.ai.workflow import decide_with_deadline
@@ -128,8 +186,6 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
         expected_sections = validate_snapshot(snapshot)
         if snapshot["sha256"] != args.knowledge_revision:
             raise ValueError("Knowledge revision does not match snapshot")
-        if await asyncio.to_thread(load_live_sections) != expected_sections:
-            raise ValueError("Live knowledge does not match snapshot before evaluation")
     path = args.output
     path.parent.mkdir(parents=True, exist_ok=True)
     # Refuse overwrite, including symlinks at the destination.
@@ -146,6 +202,7 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
         "knowledge_revision": args.knowledge_revision,
         "dataset_size": len(DECISION_CASES),
         "knowledge_verified": False,
+        "verification_error": None,
         "selected_cases": [case["name"] for case in cases],
         "configuration": {
             "classifier_model": settings.classifier_model,
@@ -168,7 +225,13 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
         }
         report.update(
             metrics=metrics,
-            gate=quality_gate(metrics, complete=complete),
+            gate=report_gate(
+                metrics,
+                complete=complete,
+                evidence_required=args.include_evidence,
+                knowledge_verified=report["knowledge_verified"],
+                verification_error=report["verification_error"],
+            ),
             results=[
                 {
                     k: v
@@ -184,6 +247,10 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
 
     checkpoint()
     try:
+        if expected_sections is not None:
+            await verify_live_knowledge(
+                expected_sections, load_live_sections, (OperationalError,)
+            )
         async for row in evaluate_cases(
             cases,
             decide_with_deadline,
@@ -197,16 +264,22 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
                 expected_sections.get(item["section"]) != item["content"]
                 for item in row.evidence
             ):
-                raise ValueError("Retrieved knowledge differs from snapshot")
+                raise KnowledgeVerificationError(
+                    "Retrieved knowledge differs from snapshot"
+                )
             print(
                 f"{row.name}: {row.status} "
                 f"section={row.actual_section} action={row.actual_action}",
                 flush=True,
             )
         if expected_sections is not None:
-            if await asyncio.to_thread(load_live_sections) != expected_sections:
-                raise ValueError("Live knowledge changed during evaluation")
+            await verify_live_knowledge(
+                expected_sections, load_live_sections, (OperationalError,)
+            )
             report["knowledge_verified"] = True
+    except KnowledgeVerificationError as error:
+        report["verification_error"] = str(error)
+        logging.getLogger(__name__).error("evaluation_verification_failed: %s", error)
     finally:
         report["finished_at"] = datetime.now(UTC).isoformat()
         gate = checkpoint()
