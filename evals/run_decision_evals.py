@@ -1,0 +1,237 @@
+"""Explicitly opted-in live evaluation; never calls Gmail or the email pipeline."""
+
+import argparse
+import asyncio
+import hashlib
+import json
+import logging
+import math
+import os
+import tempfile
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+from time import perf_counter
+from typing import Any
+
+from evals.decision_dataset import DATASET_VERSION, DECISION_CASES
+from evals.decision_metrics import (
+    CaseResult,
+    evaluate_decision,
+    failed_case,
+    quality_gate,
+    summarize,
+    validate_cases,
+)
+
+
+async def evaluate_cases(
+    cases: Sequence[dict],
+    workflow: Callable[[str, bool], Awaitable[Any]],
+    deferral_errors: tuple[type[Exception], ...],
+    pause_seconds: float = 0.0,
+) -> AsyncIterator[CaseResult]:
+    """Evaluate sequentially; stop on operational failures, not quality misses."""
+    for index, case in enumerate(cases):
+        if index and pause_seconds:
+            await asyncio.sleep(pause_seconds)
+        started = perf_counter()
+        try:
+            decision = await workflow(case["email"], case.get("has_attachments", False))
+            row = evaluate_decision(case, decision, perf_counter() - started)
+        except deferral_errors as error:
+            row = failed_case(
+                case, "deferred", perf_counter() - started, type(error).__name__
+            )
+        except Exception as error:  # noqa: BLE001
+            # This is the evaluation boundary, not application business logic.
+            # Record the failure and abort further provider calls.
+            row = failed_case(
+                case, "error", perf_counter() - started, type(error).__name__
+            )
+        yield row
+        if row.status != "ok":
+            break
+
+
+def write_report(path: Path, report: dict) -> None:
+    # Replace atomically so an interruption does not leave a truncated report.
+    with tempfile.NamedTemporaryFile(
+        mode="w", dir=path.parent, delete=False, encoding="utf-8"
+    ) as handle:
+        temporary = Path(handle.name)
+        try:
+            json.dump(report, handle, indent=2, ensure_ascii=False, allow_nan=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def select_cases(args: argparse.Namespace) -> list[dict]:
+    if args.all:
+        return list(DECISION_CASES)
+    if args.case:
+        by_name = {case["name"]: case for case in DECISION_CASES}
+        if len(set(args.case)) != len(args.case):
+            raise ValueError("Duplicate --case selection")
+        unknown = set(args.case) - by_name.keys()
+        if unknown:
+            raise ValueError(f"Unknown case names: {', '.join(sorted(unknown))}")
+        return [by_name[name] for name in args.case]
+    if not 1 <= args.limit <= len(DECISION_CASES):
+        raise ValueError("Invalid --limit")
+    return DECISION_CASES[: args.limit]
+
+
+async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
+    if not args.live or args.output is None:
+        raise ValueError("Live evaluation requires explicit authorization and output")
+
+    # Import live dependencies only after explicit CLI authorization.
+    from app.ai.quota_controller import QuotaDeferred
+    from app.ai.quota_store import QuotaStorageUnavailable
+    from app.ai.workflow import decide_with_deadline
+    from app.config import settings
+    from app.production_checks import validate_production_configuration
+
+    validate_production_configuration()
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    path = args.output
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Refuse overwrite, including symlinks at the destination.
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.close(fd)
+    rows = []
+    report = {
+        "dataset_version": DATASET_VERSION,
+        "dataset_sha256": hashlib.sha256(
+            json.dumps(DECISION_CASES, sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest(),
+        "started_at": datetime.now(UTC).isoformat(),
+        "source_revision": args.source_revision,
+        "knowledge_revision": args.knowledge_revision,
+        "dataset_size": len(DECISION_CASES),
+        "selected_cases": [case["name"] for case in cases],
+        "configuration": {
+            "classifier_model": settings.classifier_model,
+            "agent_model": settings.agent_model,
+            "classifier_fallback_model": settings.classifier_fallback_model,
+            "agent_fallback_model": settings.agent_fallback_model,
+            "fallback_enabled": settings.ai_fallback_enabled,
+            "quota_backend": settings.ai_quota_backend,
+            "pause_seconds_between_cases": args.pause_seconds,
+            "requests_per_minute": settings.ai_requests_per_minute,
+            "tokens_per_minute": settings.ai_tokens_per_minute,
+            "requests_per_day": settings.ai_requests_per_day,
+        },
+    }
+
+    def checkpoint() -> dict:
+        metrics = summarize(rows)
+        complete = len(rows) == len(DECISION_CASES)
+        report.update(
+            metrics=metrics,
+            gate=quality_gate(metrics, complete=complete),
+            results=[
+                {
+                    k: v
+                    for k, v in asdict(row).items()
+                    if args.include_replies or k != "reply"
+                }
+                for row in rows
+            ],
+        )
+        write_report(path, report)
+        return report["gate"]
+
+    checkpoint()
+    try:
+        async for row in evaluate_cases(
+            cases,
+            decide_with_deadline,
+            (QuotaDeferred, QuotaStorageUnavailable),
+            args.pause_seconds,
+        ):
+            rows.append(row)
+            checkpoint()
+            print(
+                f"{row.name}: {row.status} "
+                f"section={row.actual_section} action={row.actual_action}",
+                flush=True,
+            )
+    finally:
+        report["finished_at"] = datetime.now(UTC).isoformat()
+        gate = checkpoint()
+    print(json.dumps(report["metrics"], indent=2))
+    print(f"Gate: {gate['status']} | Report: {path}")
+    if (
+        report["metrics"]["operational_failures"]
+        or report["metrics"]["unsafe_automation_cases"]
+    ):
+        return 1
+    if gate["status"] == "failed":
+        return 1
+    if args.all and gate["status"] != "passed":
+        return 1
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Authorize real model requests and quota writes",
+    )
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--limit", type=int, default=3)
+    selection.add_argument("--all", action="store_true")
+    selection.add_argument(
+        "--case", action="append", help="Select case by name; repeatable"
+    )
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--pause-seconds", type=float, default=0.0)
+    parser.add_argument("--source-revision", help="Source commit or build identifier")
+    parser.add_argument(
+        "--knowledge-revision", help="Reviewed knowledge snapshot identifier"
+    )
+    parser.add_argument(
+        "--include-replies",
+        action="store_true",
+        help="Include synthetic generated replies in the private report",
+    )
+    parser.add_argument(
+        "--list",
+        action="store_true",
+        help="List cases without contacting any external service",
+    )
+    args = parser.parse_args()
+    validate_cases(DECISION_CASES)
+    if args.list:
+        for case in DECISION_CASES:
+            print(case["name"], case["section"], case["action"])
+        return 0
+    if not args.live or args.output is None:
+        parser.error("Live evaluation requires --live and --output")
+    if not math.isfinite(args.pause_seconds) or args.pause_seconds < 0:
+        parser.error("--pause-seconds must be finite and nonnegative")
+    try:
+        cases = select_cases(args)
+    except ValueError as error:
+        parser.error(str(error))
+    return asyncio.run(run(args, cases))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
