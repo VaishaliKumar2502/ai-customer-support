@@ -9,12 +9,13 @@ import math
 import os
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
 from typing import Any
 
+from app.ai.evidence import capture_evidence
 from evals.decision_dataset import DATASET_VERSION, DECISION_CASES
 from evals.decision_metrics import (
     CaseResult,
@@ -24,6 +25,7 @@ from evals.decision_metrics import (
     summarize,
     validate_cases,
 )
+from evals.knowledge_snapshot import load_live_sections, read_json, validate_snapshot
 
 
 async def evaluate_cases(
@@ -31,6 +33,7 @@ async def evaluate_cases(
     workflow: Callable[[str, bool], Awaitable[Any]],
     deferral_errors: tuple[type[Exception], ...],
     pause_seconds: float = 0.0,
+    include_evidence: bool = False,
 ) -> AsyncIterator[CaseResult]:
     """Evaluate sequentially; stop on operational failures, not quality misses."""
     for index, case in enumerate(cases):
@@ -38,8 +41,20 @@ async def evaluate_cases(
             await asyncio.sleep(pause_seconds)
         started = perf_counter()
         try:
-            decision = await workflow(case["email"], case.get("has_attachments", False))
-            row = evaluate_decision(case, decision, perf_counter() - started)
+            if include_evidence:
+                with capture_evidence() as evidence:
+                    decision = await workflow(
+                        case["email"], case.get("has_attachments", False)
+                    )
+                row = replace(
+                    evaluate_decision(case, decision, perf_counter() - started),
+                    evidence=tuple(evidence),
+                )
+            else:
+                decision = await workflow(
+                    case["email"], case.get("has_attachments", False)
+                )
+                row = evaluate_decision(case, decision, perf_counter() - started)
         except deferral_errors as error:
             row = failed_case(
                 case, "deferred", perf_counter() - started, type(error).__name__
@@ -107,6 +122,14 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    expected_sections = None
+    if args.include_evidence:
+        snapshot = read_json(args.knowledge_snapshot)
+        expected_sections = validate_snapshot(snapshot)
+        if snapshot["sha256"] != args.knowledge_revision:
+            raise ValueError("Knowledge revision does not match snapshot")
+        if await asyncio.to_thread(load_live_sections) != expected_sections:
+            raise ValueError("Live knowledge does not match snapshot before evaluation")
     path = args.output
     path.parent.mkdir(parents=True, exist_ok=True)
     # Refuse overwrite, including symlinks at the destination.
@@ -122,6 +145,7 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
         "source_revision": args.source_revision,
         "knowledge_revision": args.knowledge_revision,
         "dataset_size": len(DECISION_CASES),
+        "knowledge_verified": False,
         "selected_cases": [case["name"] for case in cases],
         "configuration": {
             "classifier_model": settings.classifier_model,
@@ -139,7 +163,9 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
 
     def checkpoint() -> dict:
         metrics = summarize(rows)
-        complete = len(rows) == len(DECISION_CASES)
+        complete = len(rows) == len(DECISION_CASES) and {row.name for row in rows} == {
+            case["name"] for case in DECISION_CASES
+        }
         report.update(
             metrics=metrics,
             gate=quality_gate(metrics, complete=complete),
@@ -147,7 +173,8 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
                 {
                     k: v
                     for k, v in asdict(row).items()
-                    if args.include_replies or k != "reply"
+                    if (args.include_replies or k != "reply")
+                    and (args.include_evidence or k != "evidence")
                 }
                 for row in rows
             ],
@@ -162,14 +189,24 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
             decide_with_deadline,
             (QuotaDeferred, QuotaStorageUnavailable),
             args.pause_seconds,
+            include_evidence=args.include_evidence,
         ):
             rows.append(row)
             checkpoint()
+            if expected_sections is not None and any(
+                expected_sections.get(item["section"]) != item["content"]
+                for item in row.evidence
+            ):
+                raise ValueError("Retrieved knowledge differs from snapshot")
             print(
                 f"{row.name}: {row.status} "
                 f"section={row.actual_section} action={row.actual_action}",
                 flush=True,
             )
+        if expected_sections is not None:
+            if await asyncio.to_thread(load_live_sections) != expected_sections:
+                raise ValueError("Live knowledge changed during evaluation")
+            report["knowledge_verified"] = True
     finally:
         report["finished_at"] = datetime.now(UTC).isoformat()
         gate = checkpoint()
@@ -211,6 +248,12 @@ def main() -> int:
         action="store_true",
         help="Include synthetic generated replies in the private report",
     )
+    parser.add_argument("--knowledge-snapshot", type=Path)
+    parser.add_argument(
+        "--include-evidence",
+        action="store_true",
+        help="Capture private knowledge tool results for reply review",
+    )
     parser.add_argument(
         "--list",
         action="store_true",
@@ -224,6 +267,13 @@ def main() -> int:
         return 0
     if not args.live or args.output is None:
         parser.error("Live evaluation requires --live and --output")
+    if args.include_evidence and (
+        not args.include_replies
+        or not args.source_revision
+        or not args.knowledge_revision
+        or args.knowledge_snapshot is None
+    ):
+        parser.error("Evidence mode requires replies, both revisions and a snapshot")
     if not math.isfinite(args.pause_seconds) or args.pause_seconds < 0:
         parser.error("--pause-seconds must be finite and nonnegative")
     try:

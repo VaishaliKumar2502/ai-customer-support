@@ -4,6 +4,7 @@ import re
 from pydantic_ai import Agent, ModelRetry, RunContext
 
 from app import db
+from app.ai.evidence import record_section
 from app.ai.resilience import (
     build_capabilities,
     model_settings,
@@ -185,7 +186,11 @@ def get_section(section: str) -> str:
         raise ModelRetry(
             f"There is no section '{section}'. Call list_sections to see the options."
         )
-    return "\n\n".join(f"## {entry['title']}\n{entry['content']}" for entry in entries)
+    content = "\n\n".join(
+        f"## {entry['title']}\n{entry['content']}" for entry in entries
+    )
+    record_section(section, content)
+    return content
 
 
 @support_agent.output_validator
