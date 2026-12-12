@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 Section = Literal[
     "paddle-boards", "shelving", "returns-and-warranty", "shipping", "other"
@@ -40,7 +40,7 @@ class Issue(BaseModel):
             "Never invent an order number."
         ),
     )
-    days_since_delivery: int | None = None
+    days_since_delivery: int | None = Field(default=None, ge=0, strict=True)
     valve_checked: bool = Field(
         default=False, description="True when the valve check was done"
     )
@@ -48,6 +48,20 @@ class Issue(BaseModel):
         default_factory=list,
         description="Part numbers of damaged panels, e.g. HP-S3-04",
     )
+
+    @field_validator("order_number")
+    @classmethod
+    def normalize_order_number(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
+
+    @field_validator("part_numbers")
+    @classmethod
+    def normalize_part_numbers(cls, values: list[str]) -> list[str]:
+        return list(
+            dict.fromkeys(value.strip().upper() for value in values if value.strip())
+        )
 
 
 class AgentReply(BaseModel):

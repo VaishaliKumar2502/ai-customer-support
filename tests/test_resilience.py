@@ -516,7 +516,10 @@ async def test_support_agent_failure_preserves_category(
     assert decision.proposed_action is None
     assert "Technical AI failure" in decision.reason
 
-    assert decision.reply == classification.acknowledgement
+    assert decision.reply == (
+        "Hello,\n\nThank you for your message. "
+        "A colleague will reply within one business day.\n\nHarbor & Pine support"
+    )
 
     classifier_mock.assert_awaited_once_with(question)
 
@@ -569,7 +572,10 @@ async def test_business_escalation_preserved(
 
     assert decision.reason == classification.reason
 
-    assert decision.reply == classification.acknowledgement
+    assert decision.reply == (
+        "Hello,\n\nThank you for your message. "
+        "A colleague will reply within one business day.\n\nHarbor & Pine support"
+    )
 
     classifier_mock.assert_awaited_once()
 
@@ -621,7 +627,10 @@ async def test_attachment_escalation_preserved(
 
     assert decision.proposed_action is None
 
-    assert decision.reply == classification.acknowledgement
+    assert decision.reply == (
+        "Hello,\n\nThank you for your message. "
+        "A colleague will reply within one business day.\n\nHarbor & Pine support"
+    )
 
     classifier_mock.assert_awaited_once()
 
