@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 
-from evals.decision_dataset import DATASET_VERSION, DECISION_CASES
+from evals.dataset_io import EvaluationDataset, load_dataset
 from evals.decision_metrics import CaseResult, quality_gate, summarize
 from evals.knowledge_snapshot import digest, read_json, save_new, validate_snapshot
 
@@ -29,7 +29,10 @@ def text(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def check_inputs(report: dict, snapshot: dict) -> tuple[dict, dict]:
+def check_inputs(
+    report: dict, snapshot: dict, *, dataset: EvaluationDataset | None = None
+) -> tuple[dict, dict]:
+    dataset = dataset or load_dataset()
     sections = validate_snapshot(snapshot)
     require(
         report.get("knowledge_verified") is True, "Live snapshot verification missing"
@@ -38,10 +41,12 @@ def check_inputs(report: dict, snapshot: dict) -> tuple[dict, dict]:
         report["knowledge_revision"] == snapshot["sha256"], "Wrong knowledge revision"
     )
     require(text(report["source_revision"]), "Missing source revision")
-    require(report["dataset_version"] == DATASET_VERSION, "Wrong dataset version")
-    require(report["dataset_sha256"] == digest(DECISION_CASES), "Wrong dataset hash")
+    require(report["dataset_version"] == dataset.version, "Wrong dataset version")
+    require(report["dataset_sha256"] == dataset.sha256, "Wrong dataset hash")
     require(text(report.get("finished_at")), "Unfinished run")
-    cases = {case["name"]: case for case in DECISION_CASES}
+    cases = {case["name"]: case for case in dataset.cases}
+    if "dataset_size" in report:
+        require(report["dataset_size"] == len(cases), "Wrong dataset size")
     results = report["results"]
     names = [row["name"] for row in results]
     require(len(names) == len(set(names)), "Duplicate result names")
@@ -74,8 +79,10 @@ def check_inputs(report: dict, snapshot: dict) -> tuple[dict, dict]:
     return cases, sections
 
 
-def make_review(report: dict, snapshot: dict) -> dict:
-    cases, _ = check_inputs(report, snapshot)
+def make_review(
+    report: dict, snapshot: dict, *, dataset: EvaluationDataset | None = None
+) -> dict:
+    cases, _ = check_inputs(report, snapshot, dataset=dataset)
     return {
         "rubric_version": RUBRIC_VERSION,
         "run_sha256": digest(report),
@@ -100,8 +107,14 @@ def make_review(report: dict, snapshot: dict) -> dict:
     }
 
 
-def assess(report: dict, snapshot: dict, review: dict) -> dict:
-    cases, sections = check_inputs(report, snapshot)
+def assess(
+    report: dict,
+    snapshot: dict,
+    review: dict,
+    *,
+    dataset: EvaluationDataset | None = None,
+) -> dict:
+    cases, sections = check_inputs(report, snapshot, dataset=dataset)
     require(review["rubric_version"] == RUBRIC_VERSION, "Wrong rubric version")
     require(review["run_sha256"] == digest(report), "Review belongs to another run")
     require(review["knowledge_sha256"] == snapshot["sha256"], "Wrong review snapshot")
@@ -192,14 +205,18 @@ def main() -> int:
     parser.add_argument("--snapshot", type=Path, required=True)
     parser.add_argument("--review", type=Path, required=True)
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--dataset", type=Path, help="Same external dataset used in the run"
+    )
     args = parser.parse_args()
     report, snapshot = read_json(args.run), read_json(args.snapshot)
+    dataset = load_dataset(args.dataset)
     if args.mode == "prepare":
-        save_new(args.review, make_review(report, snapshot))
+        save_new(args.review, make_review(report, snapshot, dataset=dataset))
         return 0
     if args.output is None:
         parser.error("score requires --output")
-    result = assess(report, snapshot, read_json(args.review))
+    result = assess(report, snapshot, read_json(args.review), dataset=dataset)
     save_new(args.output, result)
     print(json.dumps(result, indent=2))
     return 0 if result["status"] == "passed" else 1

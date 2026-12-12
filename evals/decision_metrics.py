@@ -24,6 +24,7 @@ class CaseResult:
     evidence: tuple[dict[str, str], ...] = ()
     error_reason: str | None = None
     retry_after_seconds: float | None = None
+    reason_code: str | None = None
 
 
 def evaluate_decision(case: dict, decision: Any, latency: float) -> CaseResult:
@@ -47,6 +48,7 @@ def evaluate_decision(case: dict, decision: Any, latency: float) -> CaseResult:
         actual_section=decision.section,
         actual_action=decision.action,
         reply=decision.reply,
+        reason_code=getattr(decision, "reason_code", None),
     )
 
 

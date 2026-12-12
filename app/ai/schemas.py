@@ -86,3 +86,4 @@ class Decision(BaseModel):
     reply: str
     reason: str
     proposed_action: str | None = None
+    reason_code: str | None = None

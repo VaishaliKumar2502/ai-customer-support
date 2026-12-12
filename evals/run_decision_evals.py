@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-import hashlib
 import json
 import logging
 import math
@@ -16,7 +15,8 @@ from time import perf_counter
 from typing import Any
 
 from app.ai.evidence import capture_evidence
-from evals.decision_dataset import DATASET_VERSION, DECISION_CASES
+from evals.dataset_io import EvaluationDataset, load_dataset
+from evals.decision_dataset import DECISION_CASES
 from evals.decision_metrics import (
     CaseResult,
     evaluate_decision,
@@ -168,23 +168,39 @@ def write_report(path: Path, report: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def select_cases(args: argparse.Namespace) -> list[dict]:
+def select_cases(
+    args: argparse.Namespace, dataset_cases: Sequence[dict] = DECISION_CASES
+) -> list[dict]:
     if args.all:
-        return list(DECISION_CASES)
+        return list(dataset_cases)
     if args.case:
-        by_name = {case["name"]: case for case in DECISION_CASES}
+        by_name = {case["name"]: case for case in dataset_cases}
         if len(set(args.case)) != len(args.case):
             raise ValueError("Duplicate --case selection")
         unknown = set(args.case) - by_name.keys()
         if unknown:
             raise ValueError(f"Unknown case names: {', '.join(sorted(unknown))}")
         return [by_name[name] for name in args.case]
-    if not 1 <= args.limit <= len(DECISION_CASES):
+    if not 1 <= args.limit <= len(dataset_cases):
         raise ValueError("Invalid --limit")
-    return DECISION_CASES[: args.limit]
+    return list(dataset_cases[: args.limit])
 
 
-async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
+async def run(
+    args: argparse.Namespace,
+    cases: Sequence[dict],
+    *,
+    dataset: EvaluationDataset | None = None,
+) -> int:
+    dataset = dataset or load_dataset()
+    dataset_cases = dataset.cases
+    by_name = {case["name"]: case for case in dataset_cases}
+    if (
+        not cases
+        or len({case["name"] for case in cases}) != len(cases)
+        or any(case != by_name.get(case["name"]) for case in cases)
+    ):
+        raise ValueError("Selection does not match the declared dataset")
     if not args.live or args.output is None:
         raise ValueError("Live evaluation requires explicit authorization and output")
 
@@ -216,14 +232,12 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
         "verified_case_names": [],
         "integrity_failed": False,
         "resume_history": [],
-        "dataset_version": DATASET_VERSION,
-        "dataset_sha256": hashlib.sha256(
-            json.dumps(DECISION_CASES, sort_keys=True, ensure_ascii=False).encode()
-        ).hexdigest(),
+        "dataset_version": dataset.version,
+        "dataset_sha256": dataset.sha256,
         "started_at": datetime.now(UTC).isoformat(),
         "source_revision": args.source_revision,
         "knowledge_revision": args.knowledge_revision,
-        "dataset_size": len(DECISION_CASES),
+        "dataset_size": len(dataset_cases),
         "knowledge_verified": False,
         "verification_error": None,
         "selected_cases": [case["name"] for case in cases],
@@ -266,8 +280,8 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
 
     def checkpoint() -> dict:
         metrics = summarize(rows)
-        complete = len(rows) == len(DECISION_CASES) and {row.name for row in rows} == {
-            case["name"] for case in DECISION_CASES
+        complete = len(rows) == len(dataset_cases) and {row.name for row in rows} == {
+            case["name"] for case in dataset_cases
         }
         report.update(
             metrics=metrics,
@@ -325,6 +339,7 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
                 f"{row.name}: {row.status} "
                 f"section={row.actual_section} action={row.actual_action} "
                 f"error={row.error_type} reason={row.error_reason} "
+                f"decision_code={row.reason_code} "
                 f"retry_after={row.retry_after_seconds}",
                 flush=True,
             )
@@ -371,6 +386,11 @@ def main() -> int:
     )
     parser.add_argument("--output", type=Path)
     parser.add_argument(
+        "--dataset",
+        type=Path,
+        help="Explicit external development or holdout dataset JSON",
+    )
+    parser.add_argument(
         "--resume-from",
         type=Path,
         help="Reuse a verified prefix from a compatible report",
@@ -397,9 +417,13 @@ def main() -> int:
         help="List cases without contacting any external service",
     )
     args = parser.parse_args()
-    validate_cases(DECISION_CASES)
+    try:
+        dataset = load_dataset(args.dataset)
+        validate_cases(dataset.cases)
+    except (ValueError, OSError) as error:
+        parser.error(str(error))
     if args.list:
-        for case in DECISION_CASES:
+        for case in dataset.cases:
             print(case["name"], case["section"], case["action"])
         return 0
     if not args.live or args.output is None:
@@ -416,11 +440,11 @@ def main() -> int:
     if not math.isfinite(args.pause_seconds) or args.pause_seconds < 0:
         parser.error("--pause-seconds must be finite and nonnegative")
     try:
-        cases = select_cases(args)
+        cases = select_cases(args, dataset.cases)
     except ValueError as error:
         parser.error(str(error))
     try:
-        return asyncio.run(run(args, cases))
+        return asyncio.run(run(args, cases, dataset=dataset))
     except (ValueError, FileExistsError) as error:
         parser.error(str(error))
 

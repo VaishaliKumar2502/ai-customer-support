@@ -327,3 +327,50 @@ async def test_independent_commitment_check(mocked_agents):
     decision = await decision_module.decide(QUESTION)
     assert decision.action == "escalate"
     assert decision.reply == ACKNOWLEDGEMENT
+
+
+async def test_application_approved_human_step_preserves_proposal(mocked_agents):
+    from app.ai.answer_plan import SupportOutcome
+    from app.ai.schemas import Issue
+
+    _, support = mocked_agents
+    support.return_value = SupportOutcome(
+        action="escalate",
+        reply="",
+        reasoning="business_rule",
+        enough_information=True,
+        promises_an_action=False,
+        issue=Issue(
+            product="shelving",
+            problem="missing-hardware",
+            order_number="112-4839201-5528341",
+        ),
+        approved_step="ship-hardware-kit",
+        reason_code="business_rule",
+    )
+    result = await decision_module.decide(QUESTION)
+    assert result.action == "escalate"
+    assert result.proposed_action == "ship-hardware-kit"
+    assert result.reason_code == "business_rule"
+    assert result.reply == ACKNOWLEDGEMENT
+
+
+async def test_invalid_application_step_cannot_be_authorized(mocked_agents):
+    from app.ai.answer_plan import SupportOutcome
+    from app.ai.schemas import Issue
+
+    _, support = mocked_agents
+    support.return_value = SupportOutcome(
+        action="reply",
+        reply="Please give your order number.\n\nHarbor & Pine support",
+        reasoning="test",
+        enough_information=True,
+        promises_an_action=False,
+        issue=Issue(product="shelving", problem="missing-hardware"),
+        approved_step="valve-check",
+        reason_code="approved_plan",
+    )
+    result = await decision_module.decide(QUESTION)
+    assert result.action == "escalate"
+    assert result.proposed_action is None
+    assert result.reason_code == "approved_step_mismatch"

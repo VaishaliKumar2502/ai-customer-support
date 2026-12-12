@@ -335,3 +335,26 @@ async def test_missing_model_name_and_unknown_attempt_kind(
     assert "retries=0" in caplog.text
 
     assert "fallbacks=0" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_custom_stage_budget_and_dependencies_forwarded(monkeypatch):
+    from app.ai import resilience as module
+
+    monkeypatch.setattr(module.settings, "ai_request_limit", 10)
+    fake_agent = SimpleNamespace(run=AsyncMock(return_value=make_fake_result()))
+    deps = object()
+    assert (
+        await run_agent(
+            fake_agent, "Synthetic prompt", "support_plan", deps=deps, request_limit=2
+        )
+        == "SUCCESS"
+    )
+    kwargs = fake_agent.run.await_args.kwargs
+    assert kwargs["deps"] is deps
+    assert kwargs["usage_limits"].request_limit == 2
+    with pytest.raises(ValueError, match="Invalid agent request budget"):
+        await run_agent(
+            fake_agent, "Synthetic prompt", "support_plan", request_limit=11
+        )
+    assert fake_agent.run.await_count == 1

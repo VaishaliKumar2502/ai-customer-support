@@ -4,10 +4,12 @@ A production-oriented engineering portfolio for a fictional retail support busin
 
 **Release scope: controlled sandbox demonstration only.** Routing passed on the curated 24-case dataset; strict answer quality failed. Do not enable unattended real-customer email delivery. This is not a claim of enterprise production readiness.
 
+> **Quality architecture v2 candidate:** policy-backed planning, application-approved next steps, constrained composition and structural contract checks are implemented on the improvement branch. New live semantic evidence is pending. The dashboard intentionally continues to replay the historical evaluated revision. See [quality architecture v2](docs/quality-architecture-v2.md).
+
 ## Engineering highlights
 
-- Structured classification and support generation with Pydantic AI and Gemini; Python owns mandatory escalation rules and proposed actions.
-- Section-level knowledge tools backed by PostgreSQL. No vector database or additional agent framework required.
+- Structured classification, answer planning and conditional reply composition with Pydantic AI and Gemini; Python owns the permitted business step and structural validation.
+- One read-only PostgreSQL policy snapshot per support request, with deterministic required retrieval and optional read-only tools. No vector database or additional agent framework required.
 - Bounded retries, quota-aware model fallback, persistent admission reservations, provider cooldown, deadlines and technical deferral.
 - Durable event ownership, worker leases, duplicate-processing protection, outbound intent before send, atomic receipt confirmation and positive-evidence reconciliation.
 - Offline automated regression, disposable PostgreSQL integration tests in GitHub Actions, and versioned live AI evaluation with captured evidence, resumable checkpoints and human-reviewed quality gates.
@@ -26,7 +28,7 @@ A production-oriented engineering portfolio for a fictional retail support busin
 | P95 workflow latency | 32.44 s | 21.70 s |
 | Strict answer-quality gate | Failed | Failed |
 
-Local regression before the operations patch: **509 passed, 40 skipped**, no failures. Candidate-revision CI succeeded (GitHub Actions runs `48970241050` and `48990961165`). Record final release-revision verification in the GitHub release notes using the [release checklist](docs/demo-and-release.md); do not attribute historical results to newer revisions.
+Local regression before the operations patch: **509 passed, 40 skipped**, no failures. Candidate-revision CI succeeded (GitHub Actions runs `48970241050` and `48990961165`). The subsequently verified dashboard/deployment revision `75ea7e416fbaa21db9eb34f7b220c031145bf470` had **523 passed, 41 skipped**, and all three CI jobs succeeded (run `48997731142`). Those are historical results, not verification of this quality candidate. Record final release-revision verification in the GitHub release notes using the [release checklist](docs/demo-and-release.md); do not attribute historical results to newer revisions.
 
 The candidate improved reviewed case quality by 25 percentage points, but correctness, groundedness and completeness regressed slightly. Four known failures remain. These are curated regression results, not estimates of real-world safety. Provider conditions differed between runs. Read the [evaluation report](docs/evaluation-report.md) for provenance, limitations and release decision.
 
@@ -37,9 +39,12 @@ flowchart LR
     G[Gmail] --> P[Sequential worker / sandbox runner]
     P --> D[Classification and decision workflow]
     D --> C[Gemini classifier]
-    D --> A[Support agent]
-    A --> K[Knowledge tools]
-    D --> R[Python rules and safeguards]
+    D --> A[Answer planner]
+    A --> K[Per-request policy snapshot]
+    A --> R[Python plan and business validation]
+    R --> W[Conditional reply composer]
+    W --> F[Contract and final safeguards]
+    F --> R
     R --> P
     P --> L[Durable delivery ledger]
     L --> G
@@ -47,6 +52,7 @@ flowchart LR
     K --> DB
     C --> Q[Quota admission and fallback]
     A --> Q
+    W --> Q
     Q --> DB
     E[Offline and live evaluation] --> D
     O[FastAPI local operations] --> DB

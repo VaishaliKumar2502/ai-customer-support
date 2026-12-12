@@ -10,7 +10,7 @@ The workload is low-volume support for a fictional retailer. The supported topol
 | `pipeline.py` | Message ID → persistent processing outcome | Claim, ticket/inbound persistence, skip checks, decision, delivery authorization, receipt and label repair |
 | `classifier.py` / `schemas.py` | Thread text → validated structured classification | Category, language and needs-human signal; schema validation does not establish factual truth |
 | `decide.py` / `rules.py` / `security.py` | Classification + agent output → `Decision` | Deterministic mandatory escalation, business actions and recognizable unsafe-output signatures |
-| `agent.py` | Thread + selected section → structured answer | `list_sections`, `get_section` read-only tools; no shipment or refund execution tools |
+| `agent.py` / `answer_plan.py` | Thread + policy snapshot → plan, approved step, conditional composition | Deterministic mandatory retrieval, evidence and coverage checks, read-only optional tools; no shipment or refund execution tools |
 | `quota_store.py` / `quota_controller.py` / `rate_limiter.py` / `resilience.py` | Model attempt → admission, response or bounded failure | Namespace policy, per-model budgets and cooldown, retry/fallback, deferral |
 | `db.py` / `reconciliation.py` | Durable work and external receipt evidence → state transitions | Ownership and transaction boundaries; never resend from reconciliation |
 | `main.py` / `ops.py` / `dashboard/` | HTTP GET → historical evidence, status or aggregate counts | Separate read-only API; live DB access explicitly enabled; no email or model activity |
@@ -36,14 +36,19 @@ sequenceDiagram
     Q-->>W: Admit or defer
     W->>M: Classification
     M-->>W: Structured classification
-    opt Eligible for direct answer
-        W->>Q: Admit support-agent model attempt
-        W->>M: Support request
-        M-->>W: Request knowledge tools
-        W->>DB: Read requested sections
-        W->>Q: Admit next model attempt
-        W->>M: Continue with tool results
-        M-->>W: Structured answer
+    opt Eligible for support planning
+        W->>DB: Read one policy snapshot
+        DB-->>W: Close read transaction
+        W->>Q: Admit planning attempt
+        W->>M: Plan with required policy and optional read-only tools
+        M-->>W: Structured answer plan
+        W->>W: Validate plan and resolve permitted business step
+        opt Customer-facing reply permitted
+            W->>Q: Admit composition attempt
+            W->>M: Compose with approved step and requirements
+            M-->>W: Structured reply and coverage
+            W->>W: Contract and final security checks
+        end
     end
     W-->>P: Reply or fixed human handoff
     P->>DB: prepare_delivery: persist intent under claim
@@ -55,7 +60,7 @@ sequenceDiagram
     P->>DB: Record labels applied
 ```
 
-The diagram simplifies retries and validation. The classifier runs before mandatory attachment/instruction-override checks. A technical deferral can prevent a send. The system does not perform a live refund or ship a replacement; proposed actions go to a human. No database lock is held during Gmail or Gemini requests.
+The diagram describes the v2 candidate implementation, not a measured new semantic result. See [quality architecture v2](quality-architecture-v2.md). The diagram simplifies retries and validation. The classifier runs before mandatory attachment/instruction-override checks. A technical deferral can prevent a send. The system does not perform a live refund or ship a replacement; proposed actions go to a human. No database lock is held during Gmail or Gemini requests.
 
 ## Event lifecycle
 

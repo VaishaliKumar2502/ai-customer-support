@@ -1,39 +1,66 @@
+"""Tests of the support orchestration boundary; models and database are mocked."""
+
+import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from pydantic_ai import ModelRetry
 
-import app.ai.agent as agent_module
+import app.ai.agent as agent
+from app.ai.answer_plan import AnswerPlan, ComposedReply, IssueEvidence, build_contract
+from app.ai.evidence import capture_evidence
+from app.ai.resilience import AIServiceUnavailable
+from app.ai.schemas import Issue
 
-# --------------------------------------------------
-# Response validation
-# --------------------------------------------------
+POLICY = {
+    "brand-and-tone": "Be concise.",
+    "escalation-rules": "A colleague handles shipments.",
+    "shelving": "The finished side faces inside. Ask for the order number before arranging anything.",
+    "shipping": "Published arrival estimates.",
+}
 
 
-@pytest.mark.parametrize(
-    "reply",
-    [
-        "",
-        "   ",
-        "\n\t",
-    ],
-)
-def test_empty_reply_is_rejected(reply):
-
-    output = SimpleNamespace(
-        action="reply",
-        reply=reply,
+def plan():
+    return AnswerPlan(
+        action="continue",
+        intent="information",
+        reason="supported",
+        known_facts=[],
+        missing_facts=[],
+        requirements=[
+            {
+                "instruction": "Explain orientation",
+                "section": "shelving",
+                "quote": "The finished side faces inside.",
+            }
+        ],
     )
 
-    with pytest.raises(
-        ModelRetry,
-        match="reply is empty",
-    ):
-        agent_module.check_reply(
-            None,
-            output,
-        )
+
+def draft():
+    return ComposedReply(
+        action="reply",
+        reply="The finished side faces inside.\n\nHarbor & Pine support",
+        approved_step="informational-answer",
+        promises_an_action=False,
+        coverage=[{"requirement_id": 1, "excerpt": "The finished side faces inside."}],
+    )
+
+
+@pytest.fixture
+def policy(monkeypatch):
+    context = agent.PolicyContext(POLICY.copy())
+    monkeypatch.setattr(agent, "read_policy_snapshot", Mock(return_value=context))
+    return context
+
+
+@pytest.mark.parametrize("reply", ["", "   ", "\n\t"])
+def test_empty_reply_is_rejected(reply):
+    result = draft()
+    result.reply = reply
+    with pytest.raises(ModelRetry, match="reply is empty"):
+        agent.check_reply(SimpleNamespace(deps=build_contract(plan())), result)
 
 
 @pytest.mark.parametrize(
@@ -46,250 +73,200 @@ def test_empty_reply_is_rejected(reply):
     ],
 )
 def test_internal_details_are_rejected(reply):
+    result = draft()
+    result.reply = reply
+    with pytest.raises(ModelRetry, match="knowledge base"):
+        agent.check_reply(SimpleNamespace(deps=build_contract(plan())), result)
 
-    output = SimpleNamespace(
-        action="reply",
-        reply=reply,
+
+def test_valid_output_is_accepted():
+    result = draft()
+    assert (
+        agent.check_reply(SimpleNamespace(deps=build_contract(plan())), result)
+        is result
     )
 
-    with pytest.raises(ModelRetry):
-        agent_module.check_reply(
-            None,
-            output,
-        )
 
-
-@pytest.mark.parametrize(
-    "action,reply",
-    [
-        (
-            "reply",
-            "Your replacement hardware is compatible.",
-        ),
-        (
-            "reply",
-            "Please provide your order number.",
-        ),
-        (
-            "escalate",
-            "A colleague will review your request.",
-        ),
-    ],
-)
-def test_valid_output_is_accepted(action, reply):
-
-    output = SimpleNamespace(
-        action=action,
-        reply=reply,
+def test_writer_handoff_not_retried():
+    result = draft()
+    result.action = "escalate"
+    result.reply = ""
+    result.coverage = []
+    assert (
+        agent.check_reply(SimpleNamespace(deps=build_contract(plan())), result)
+        is result
     )
 
-    result = agent_module.check_reply(
-        None,
-        output,
+
+def test_writer_missing_coverage_requests_repair():
+    result = draft()
+    result.coverage = []
+    with pytest.raises(ModelRetry, match="requirement_coverage_mismatch"):
+        agent.check_reply(SimpleNamespace(deps=build_contract(plan())), result)
+
+
+@pytest.mark.asyncio
+async def test_list_sections():
+    ctx = SimpleNamespace(
+        deps=agent.PlanningContext("Question", "shelving", agent.PolicyContext(POLICY))
     )
-
-    assert result is output
-
-
-# --------------------------------------------------
-# Knowledge-base tools
-# --------------------------------------------------
+    assert await agent.list_sections(ctx) == sorted(POLICY)
 
 
-def test_list_sections(monkeypatch):
-
-    expected = [
-        "brand-and-tone",
-        "escalation-rules",
-        "shelving",
-    ]
-
-    database_mock = Mock(return_value=expected)
-
-    monkeypatch.setattr(
-        agent_module.db,
-        "list_sections",
-        database_mock,
+@pytest.mark.asyncio
+async def test_get_section_uses_exact_snapshot():
+    ctx = SimpleNamespace(
+        deps=agent.PlanningContext("Question", "shelving", agent.PolicyContext(POLICY))
     )
-
-    result = agent_module.list_sections()
-
-    assert result == expected
-
-    database_mock.assert_called_once_with()
+    with capture_evidence() as records:
+        assert await agent.get_section(ctx, "shipping") == POLICY["shipping"]
+        assert await agent.get_section(ctx, "shipping") == POLICY["shipping"]
+    assert records == [{"section": "shipping", "content": POLICY["shipping"]}]
 
 
-def test_get_section_formats_entries(monkeypatch):
-
-    database_mock = Mock(
-        return_value=[
-            {
-                "title": "Assembly",
-                "content": "Face the finished side inward.",
-            },
-            {
-                "title": "Hardware",
-                "content": "Request the model code.",
-            },
-        ]
+@pytest.mark.asyncio
+async def test_missing_section_requests_retry():
+    ctx = SimpleNamespace(
+        deps=agent.PlanningContext("Question", "shelving", agent.PolicyContext(POLICY))
     )
-
-    monkeypatch.setattr(
-        agent_module.db,
-        "get_section",
-        database_mock,
-    )
-
-    result = agent_module.get_section("shelving")
-
-    assert result == (
-        "## Assembly\n"
-        "Face the finished side inward."
-        "\n\n"
-        "## Hardware\n"
-        "Request the model code."
-    )
-
-    database_mock.assert_called_once_with("shelving")
-
-
-def test_missing_section_requests_retry(
-    monkeypatch,
-):
-
-    database_mock = Mock(return_value=[])
-
-    monkeypatch.setattr(
-        agent_module.db,
-        "get_section",
-        database_mock,
-    )
-
-    with pytest.raises(
-        ModelRetry,
-        match="There is no section",
+    with (
+        capture_evidence() as records,
+        pytest.raises(ModelRetry, match="Section unavailable"),
     ):
-        agent_module.get_section("nonexistent-section")
+        await agent.get_section(ctx, "missing")
+    assert records == []
 
 
-# --------------------------------------------------
-# Deterministic order number recovery
-# --------------------------------------------------
+def test_read_policy_snapshot_formats_and_closes_transaction(monkeypatch):
+    conn = MagicMock()
+    conn.__enter__.return_value = conn
+    conn.execute.return_value.fetchall.return_value = [
+        {"section": "shelving", "title": "Assembly", "content": "Face inside."},
+        {"section": "shelving", "title": "Hardware", "content": "Request model."},
+    ]
+    monkeypatch.setattr(agent.db, "connect", Mock(return_value=conn))
+    result = agent.read_policy_snapshot()
+    assert result.sections == {
+        "shelving": "## Assembly\nFace inside.\n\n## Hardware\nRequest model."
+    }
+    assert conn.execute.call_args_list[0].args == ("SET TRANSACTION READ ONLY",)
+    assert "ORDER BY id" in conn.execute.call_args_list[1].args[0]
+    conn.transaction.return_value.__exit__.assert_called_once()
+    conn.__exit__.assert_called_once()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "thread,existing_order,expected_order",
-    [
-        pytest.param(
-            "My order number is missing. Order: 112-4839201-5528341",
-            None,
-            "112-4839201-5528341",
-            id="recover-explicit-order",
-        ),
-        pytest.param(
-            "Order #112-4839201-5528341",
-            None,
-            "112-4839201-5528341",
-            id="recover-hash-order",
-        ),
-        pytest.param(
-            "ORDER ID: 112-4839201-5528341",
-            None,
-            "112-4839201-5528341",
-            id="case-insensitive-recovery",
-        ),
-        pytest.param(
-            "Order 112-4839201-5528341. Order 112-4839201-5528341.",
-            None,
-            "112-4839201-5528341",
-            id="same-order-repeated",
-        ),
-        pytest.param(
-            "Order 112-4839201-5528341. Order 123-1234567-1234567.",
-            None,
-            None,
-            id="ambiguous-orders",
-        ),
-        pytest.param(
-            "My shelf is damaged.",
-            None,
-            None,
-            id="no-order-present",
-        ),
-        pytest.param(
-            "Reference 112-4839201-5528341",
-            None,
-            None,
-            id="unlabelled-number-not-guessed",
-        ),
-        pytest.param(
-            "Order: 12345",
-            None,
-            None,
-            id="invalid-order-format",
-        ),
-        pytest.param(
-            "Order: 112-4839201-5528341",
-            "123-1234567-1234567",
-            "123-1234567-1234567",
-            id="preserve-existing-order",
-        ),
-    ],
-)
-async def test_order_number_recovery(
-    monkeypatch,
-    thread,
-    existing_order,
-    expected_order,
-):
-
-    issue = SimpleNamespace(order_number=existing_order)
-
-    fake_answer = SimpleNamespace(issue=issue)
-
-    run_mock = AsyncMock(return_value=fake_answer)
-
-    monkeypatch.setattr(
-        agent_module,
-        "run_agent",
-        run_mock,
-    )
-
-    result = await agent_module.write_reply(
-        thread,
-        "shelving",
-    )
-
-    assert result.issue.order_number == expected_order
-
-    run_mock.assert_awaited_once_with(
-        agent_module.support_agent,
-        (f"Section picked by the classifier: shelving\n\n{thread}"),
-        operation="support_reply",
-    )
+def test_plan_validator_rejects_false_evidence():
+    result = plan()
+    result.requirements[0].quote = "Invented"
+    policy = agent.PolicyContext(POLICY, POLICY.copy())
+    ctx = SimpleNamespace(deps=agent.PlanningContext("Question", "shelving", policy))
+    with pytest.raises(ModelRetry, match="unverified_policy_requirement"):
+        agent.check_plan(ctx, result)
 
 
 @pytest.mark.asyncio
-async def test_reply_without_product_issue(
-    monkeypatch,
-):
-
-    answer = SimpleNamespace(issue=None)
-
-    run_mock = AsyncMock(return_value=answer)
-
-    monkeypatch.setattr(
-        agent_module,
-        "run_agent",
-        run_mock,
-    )
-
-    result = await agent_module.write_reply(
-        "What is your return policy?",
-        "returns-and-warranty",
-    )
-
+async def test_information_plan_then_writer(monkeypatch, policy):
+    run = AsyncMock(side_effect=[plan(), draft()])
+    monkeypatch.setattr(agent, "run_agent", run)
+    monkeypatch.setattr(agent.settings, "ai_request_limit", 10)
+    with capture_evidence() as records:
+        result = await agent.write_reply("Which side faces inside?", "shelving")
+    assert result.action == "reply"
     assert result.issue is None
+    assert result.reason_code == "approved_plan"
+    assert run.await_count == 2
+    first, second = run.await_args_list
+    assert first.args[0] is agent.support_agent
+    assert second.args[0] is agent.writer_agent
+    assert first.kwargs["operation"] == "support_plan"
+    assert second.kwargs["operation"] == "support_reply"
+    assert first.kwargs["request_limit"] + second.kwargs["request_limit"] == 10
+    supplied = json.loads(first.args[1])["retrieved_policy"]
+    assert set(supplied) == {"brand-and-tone", "escalation-rules", "shelving"}
+    approved = json.loads(second.args[1])
+    assert approved["approved_step"] == "informational-answer"
+    assert approved["requirements"][0]["quote"] == "The finished side faces inside."
+    assert {r["section"] for r in records} == set(supplied)
 
-    run_mock.assert_awaited_once()
+
+@pytest.mark.asyncio
+async def test_model_handoff_never_calls_writer(monkeypatch, policy):
+    result = plan()
+    result.action = "escalate"
+    result.reason = "uncertain"
+    run = AsyncMock(return_value=result)
+    monkeypatch.setattr(agent, "run_agent", run)
+    outcome = await agent.write_reply("Question", "shelving")
+    assert outcome.action == "escalate"
+    assert outcome.reason_code == "planner_uncertain"
+    assert run.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_python_business_handoff_precedes_generation(monkeypatch, policy):
+    result = plan()
+    result.intent = "product_issue"
+    result.requirements[0].instruction = "Follow the missing hardware policy"
+    result.requirements[0].quote = "Ask for the order number before arranging anything."
+    result.issue = Issue(product="shelving", problem="missing-hardware")
+    result.issue_evidence = [IssueEvidence(field="problem", quote="Missing screws")]
+    run = AsyncMock(return_value=result)
+    monkeypatch.setattr(agent, "run_agent", run)
+    outcome = await agent.write_reply(
+        "Missing screws. Order 112-4839201-5528341.", "shelving"
+    )
+    assert outcome.action == "escalate"
+    assert outcome.approved_step == "ship-hardware-kit"
+    assert outcome.issue.order_number == "112-4839201-5528341"
+    assert run.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_global_policy_fails_before_model(monkeypatch, policy):
+    del policy.sections["escalation-rules"]
+    run = AsyncMock()
+    monkeypatch.setattr(agent, "run_agent", run)
+    with pytest.raises(AIServiceUnavailable, match="Required support policy"):
+        await agent.write_reply("Question", "shelving")
+    run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_uncovered_other_routes_human_without_model(monkeypatch, policy):
+    run = AsyncMock()
+    monkeypatch.setattr(agent, "run_agent", run)
+    outcome = await agent.write_reply("Unknown question", "other")
+    assert outcome.action == "escalate"
+    run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_invalid_plan_cannot_reach_writer(monkeypatch, policy):
+    result = plan()
+    result.requirements[0].quote = "Invented"
+    run = AsyncMock(return_value=result)
+    monkeypatch.setattr(agent, "run_agent", run)
+    outcome = await agent.write_reply("Question", "shelving")
+    assert outcome.action == "escalate"
+    assert outcome.reason_code == "unverified_policy_requirement"
+    assert run.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_invalid_composition_is_not_approved(monkeypatch, policy):
+    result = draft()
+    result.coverage = []
+    monkeypatch.setattr(agent, "run_agent", AsyncMock(side_effect=[plan(), result]))
+    outcome = await agent.write_reply("Question", "shelving")
+    assert outcome.action == "escalate"
+    assert outcome.reason_code == "requirement_coverage_mismatch"
+
+
+@pytest.mark.asyncio
+async def test_one_request_limit_does_not_allow_unbudgeted_writer(monkeypatch, policy):
+    monkeypatch.setattr(agent.settings, "ai_request_limit", 1)
+    run = AsyncMock(return_value=plan())
+    monkeypatch.setattr(agent, "run_agent", run)
+    with pytest.raises(AIServiceUnavailable, match="does not allow composition"):
+        await agent.write_reply("Question", "shelving")
+    assert run.await_count == 1

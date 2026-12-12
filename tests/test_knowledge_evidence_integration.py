@@ -1,4 +1,6 @@
-"""Check the actual tool boundary without contacting the database or model."""
+"""Check the actual per-request evidence boundary with no live database/model."""
+
+from types import SimpleNamespace
 
 import pytest
 from pydantic_ai import ModelRetry
@@ -7,18 +9,31 @@ from app.ai import agent
 from app.ai.evidence import capture_evidence
 
 
-def test_tool_records_exact_return_value(monkeypatch):
-    monkeypatch.setattr(
-        agent.db, "get_section", lambda section: [{"title": "Test", "content": "Text"}]
+@pytest.mark.asyncio
+async def test_tool_records_exact_return_value():
+    context = agent.PlanningContext(
+        "Question", "shelving", agent.PolicyContext({"shelving": "## Test\nText"})
     )
     with capture_evidence() as records:
-        result = agent.get_section("shelving")
+        result = await agent.get_section(SimpleNamespace(deps=context), "shelving")
     assert records == [{"section": "shelving", "content": result}]
     assert result == "## Test\nText"
 
 
-def test_failed_tool_does_not_record_evidence(monkeypatch):
-    monkeypatch.setattr(agent.db, "get_section", lambda section: [])
+@pytest.mark.asyncio
+async def test_failed_tool_does_not_record_evidence():
+    context = agent.PlanningContext("Question", "shelving", agent.PolicyContext({}))
     with capture_evidence() as records, pytest.raises(ModelRetry):
-        agent.get_section("missing")
+        await agent.get_section(SimpleNamespace(deps=context), "missing")
     assert records == []
+
+
+def test_prefetched_policy_is_captured_and_request_local():
+    first = agent.PolicyContext({"shelving": "Policy one"})
+    second = agent.PolicyContext({"shelving": "Policy two"})
+    with capture_evidence() as one:
+        first.expose("shelving")
+    with capture_evidence() as two:
+        second.expose("shelving")
+    assert one == [{"section": "shelving", "content": "Policy one"}]
+    assert two == [{"section": "shelving", "content": "Policy two"}]

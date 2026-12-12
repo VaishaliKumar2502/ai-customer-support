@@ -236,6 +236,9 @@ async def run_agent(
     agent: Agent,
     prompt: str,
     operation: str,
+    *,
+    deps: Any = None,
+    request_limit: int | None = None,
 ) -> Any:
     """Run an agent with execution limits and observability."""
 
@@ -246,13 +249,16 @@ async def run_agent(
         operation,
     )
 
+    limit = settings.ai_request_limit if request_limit is None else request_limit
+    if not 1 <= limit <= settings.ai_request_limit:
+        raise ValueError("Invalid agent request budget")
+    kwargs = {} if deps is None else {"deps": deps}
     try:
         result = await agent.run(
             prompt,
             timeout=settings.ai_run_timeout_seconds,
-            usage_limits=UsageLimits(
-                request_limit=settings.ai_request_limit,
-            ),
+            usage_limits=UsageLimits(request_limit=limit),
+            **kwargs,
         )
 
         retry_count = 0

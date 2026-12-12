@@ -1,6 +1,7 @@
 import logging
 
 from app.ai.agent import write_reply
+from app.ai.answer_plan import SupportOutcome
 from app.ai.classifier import classify
 from app.ai.resilience import AIServiceUnavailable
 from app.ai.rules import CUSTOMER_STEPS, resolve_issue
@@ -45,6 +46,7 @@ async def decide(
             reply=SERVICE_UNAVAILABLE_REPLY,
             reason=f"Technical AI failure: {error}",
             proposed_action=None,
+            reason_code="technical_failure",
         )
 
     # Preserve the category, but never send model-generated handoff text.
@@ -66,6 +68,7 @@ async def decide(
             reply=acknowledgement(thread, classification.language),
             reason=reason,
             proposed_action=proposed_action,
+            reason_code=code,
         )
 
     # --------------------------------------------------
@@ -106,6 +109,22 @@ async def decide(
     # --------------------------------------------------
 
     if answer.action == "escalate":
+        if isinstance(answer, SupportOutcome):
+            # Only application-created outcomes can carry an approved internal step.
+            if answer.approved_step is not None:
+                if (
+                    answer.issue is None
+                    or answer.approved_step in CUSTOMER_STEPS
+                    or resolve_issue(answer.issue) != answer.approved_step
+                ):
+                    return escalate(
+                        "Invalid approved step", code="approved_step_mismatch"
+                    )
+                return escalate(
+                    f"Next step: {answer.approved_step}",
+                    proposed_action=answer.approved_step,
+                )
+            return escalate(answer.reasoning, code=answer.reason_code)
         return escalate(answer.reasoning, code="agent_escalation")
 
     if not answer.enough_information:
@@ -119,6 +138,8 @@ async def decide(
 
     if answer.issue:
         step = resolve_issue(answer.issue)
+        if isinstance(answer, SupportOutcome) and answer.approved_step != step:
+            return escalate("Invalid approved step", code="approved_step_mismatch")
 
         if step not in CUSTOMER_STEPS:
             return escalate(
@@ -146,4 +167,5 @@ async def decide(
         section=classification.section,
         reply=answer.reply,
         reason=answer.reasoning,
+        reason_code="approved",
     )
