@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import re
 from dataclasses import dataclass, field
 
 from pydantic_ai import Agent, ModelRetry, RunContext
@@ -88,15 +87,19 @@ action=escalate; do not attempt a speculative reply.
 For action=reply, communicate every numbered requirement, including conditional
 limits, relevant measurements and follow-up. Use only supported policy facts and
 explicit customer facts; do not infer missing quantities or invent prerequisites.
-Request only necessary missing details. Keep optional details optional. Provide a
-coverage item for every numbered requirement, with an exact excerpt of your final
-reply that communicates it. Do not put the coverage annotations in the email.
+Request only necessary missing details. Keep optional details optional. Write the
+customer-facing body once as ordered answer_blocks. Each nonempty block must list
+one or more requirement_ids it communicates. Assign every required ID exactly once;
+combine related requirements in one block rather than repeating content. Provide a
+one-line greeting separately. Do not include a greeting, sign-off or annotations in
+body blocks. The application assembles the email and adds the fixed sign-off.
 Echo the approved_step exactly. Never promise a refund, shipment, replacement,
 date or call; set promises_an_action=true if you did. No marketing or internal details.
 Follow the supplied brand and tone, answer in the latest customer's language, use
-plain text and actual line breaks, no exclamation marks, at most 150 words and
-end with Harbor & Pine support. If a colleague must take over, do not write the
-handoff message; the application will supply the approved acknowledgement.
+plain text and actual line breaks, no exclamation marks, at most 150 words
+including the greeting and application-added sign-off. If a colleague must take over, do not write the
+handoff message; return an empty greeting and empty answer_blocks. The application
+will supply the approved acknowledgement.
 """
 
 
@@ -217,15 +220,9 @@ def check_plan(ctx: RunContext[PlanningContext], output: AnswerPlan) -> AnswerPl
 def check_reply(ctx: RunContext[ReplyContract], output: ComposedReply) -> ComposedReply:
     if output.action == "escalate" or output.promises_an_action:
         return output
-    if not output.reply.strip():
-        raise ModelRetry(
-            "The reply is empty. Write the email, or set action to escalate."
-        )
-    if re.search(
-        r"\b(AI|artificial intelligence|knowledge base)\b", output.reply, re.IGNORECASE
-    ):
-        raise ModelRetry("Do not mention AI or the knowledge base in the reply.")
     if code := composition_violation(output, ctx.deps):
+        if code == "unauthorized_commitment":
+            return output  # Final application gate must hand off, not repair a promise.
         logger.info("ai_quality_validation stage=composition reason_code=%s", code)
         raise ModelRetry(f"Reply contract failed: {code}. Correct it or escalate.")
     return output
@@ -343,15 +340,16 @@ async def write_reply(thread: str, section: str, *, language: str = "") -> Agent
     )
     if draft.action == "escalate":
         return handoff("writer_escalation")
-    if not draft.promises_an_action and uncontrolled_weight_claim(
-        draft.reply, policy.exposed
-    ):
-        return handoff("capacity_requires_controlled_policy")
+    if draft.promises_an_action:
+        return handoff("model_commitment")
     if code := composition_violation(draft, contract):
         return handoff(code)
+    reply = draft.render()
+    if uncontrolled_weight_claim(reply, policy.exposed):
+        return handoff("capacity_requires_controlled_policy")
     return SupportOutcome(
         action="reply",
-        reply=draft.reply,
+        reply=reply,
         reasoning="Policy-backed answer plan composed",
         enough_information=True,
         promises_an_action=draft.promises_an_action,

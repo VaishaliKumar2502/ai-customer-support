@@ -228,10 +228,12 @@ def test_customer_history_retained():
 def draft():
     return ComposedReply(
         action="reply",
-        reply="The finished side faces inside.\n\nHarbor & Pine support",
+        greeting="Hello,",
         approved_step="informational-answer",
         promises_an_action=False,
-        coverage=[{"requirement_id": 1, "excerpt": "The finished side faces inside."}],
+        answer_blocks=[
+            {"requirement_ids": [1], "text": "The finished side faces inside."}
+        ],
     )
 
 
@@ -246,8 +248,8 @@ def test_composition_complete():
         ("missing", "requirement_coverage_mismatch"),
         ("duplicate", "requirement_coverage_mismatch"),
         ("unknown", "requirement_coverage_mismatch"),
-        ("quote", "coverage_excerpt_missing"),
-        ("empty", "coverage_excerpt_missing"),
+        ("unassigned", "unassigned_answer_block"),
+        ("empty", "empty_answer_block"),
     ],
 )
 def test_composition_contract_failures(kind, expected):
@@ -255,15 +257,17 @@ def test_composition_contract_failures(kind, expected):
     if kind == "step":
         result.approved_step = "ship-part"
     elif kind == "missing":
-        result.coverage = []
+        result.answer_blocks = []
     elif kind == "duplicate":
-        result.coverage *= 2
+        result.answer_blocks *= 2
     elif kind == "unknown":
-        result.coverage[0].requirement_id = 2
-    elif kind == "quote":
-        result.coverage[0].excerpt = "not in answer"
+        result.answer_blocks[0].requirement_ids = [2]
+    elif kind == "unassigned":
+        result.answer_blocks.append(
+            type(result.answer_blocks[0])(requirement_ids=[], text="Extra")
+        )
     else:
-        result.coverage[0].excerpt = " "
+        result.answer_blocks[0].text = " "
     assert (
         composition_violation(result, build_contract(info_plan(), POLICY)) == expected
     )
@@ -271,7 +275,7 @@ def test_composition_contract_failures(kind, expected):
 
 def test_handoff_or_commitment_not_repaired():
     result = draft()
-    result.coverage = []
+    result.answer_blocks = []
     result.action = "escalate"
     assert composition_violation(result, build_contract(info_plan(), POLICY)) is None
     result.action = "reply"
@@ -304,3 +308,62 @@ def test_invalid_reference_cannot_build_contract_directly():
     plan.requirements[0].policy_id = "missing:1"
     with pytest.raises(ValueError, match="Unverified policy requirement"):
         build_contract(plan, POLICY)
+
+
+def test_render_has_single_source_of_body_and_fixed_signoff():
+    result = draft()
+    assert (
+        result.render()
+        == "Hello,\n\nThe finished side faces inside.\n\nHarbor & Pine support"
+    )
+    assert "reply" not in result.model_dump()
+    assert "coverage" not in result.model_dump()
+
+
+@pytest.mark.parametrize(
+    "text,code",
+    [
+        ("We will ship it.", "unauthorized_commitment"),
+        ("I am a bot.", "internal_disclosure"),
+        ("Great!", "brand_format"),
+        ("word " * 151, "brand_format"),
+        ("Harbor & Pine support", "duplicate_sign_off"),
+    ],
+)
+def test_rendered_body_policy_checks(text, code):
+    result = draft()
+    result.answer_blocks[0].text = text
+    assert composition_violation(result, build_contract(info_plan(), POLICY)) == code
+
+
+@pytest.mark.parametrize("greeting", ["", "  ", "Hello,\nWe will ship it."])
+def test_invalid_greeting(greeting):
+    result = draft()
+    result.greeting = greeting
+    assert (
+        composition_violation(result, build_contract(info_plan(), POLICY))
+        == "invalid_greeting"
+    )
+
+
+def test_grouped_requirements_render_once():
+    plan = info_plan()
+    plan.requirements.append(plan.requirements[0].model_copy())
+    contract = build_contract(plan, POLICY)
+    result = draft()
+    result.answer_blocks[0].requirement_ids = [1, 2]
+    assert composition_violation(result, contract) is None
+    assert result.render().count(result.answer_blocks[0].text) == 1
+    result.answer_blocks[0].requirement_ids = [1, 2, 2]
+    assert composition_violation(result, contract) == "requirement_coverage_mismatch"
+
+
+def test_handoff_and_commitment_cannot_be_rendered():
+    result = draft()
+    result.action = "escalate"
+    with pytest.raises(ValueError):
+        result.render()
+    result.action = "reply"
+    result.promises_an_action = True
+    with pytest.raises(ValueError):
+        result.render()

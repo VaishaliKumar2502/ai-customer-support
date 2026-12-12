@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from app.ai.policy_records import policy_records
 from app.ai.rules import CUSTOMER_STEPS, resolve_issue
 from app.ai.schemas import AgentReply, Issue
+from app.ai.security import SIGN_OFF, reply_violation
 
 GLOBAL_SECTIONS = ("brand-and-tone", "escalation-rules")
 POLICY_SECTIONS = (
@@ -80,21 +81,35 @@ class AnswerPlan(BaseModel):
     issue_evidence: list[IssueEvidence] = Field(default_factory=list)
 
 
-class Coverage(BaseModel):
-    requirement_id: int = Field(ge=1)
-    excerpt: str = Field(
-        description="Exact excerpt of the generated reply communicating this item"
+class AnswerBlock(BaseModel):
+    requirement_ids: list[int] = Field(
+        description="IDs of the numbered requirements communicated by this block"
     )
+    text: str = Field(description="Customer-facing body text, written only once")
 
 
 class ComposedReply(BaseModel):
     action: Literal["reply", "escalate"]
-    reply: str
     approved_step: str = Field(
         description="Echo the application-approved step; do not choose a different one"
     )
     promises_an_action: bool
-    coverage: list[Coverage]
+    greeting: str = Field(description="One-line greeting in the customer's language")
+    answer_blocks: list[AnswerBlock] = Field(
+        description="Ordered customer-facing body blocks; no greeting or sign-off"
+    )
+
+    def render(self) -> str:
+        """Render only the actual validated content, never its annotations."""
+        if self.action != "reply" or self.promises_an_action:
+            raise ValueError("Cannot render a handoff or commitment")
+        return "\n\n".join(
+            [
+                self.greeting.strip(),
+                *(block.text.strip() for block in self.answer_blocks),
+                SIGN_OFF,
+            ]
+        )
 
 
 class SupportOutcome(AgentReply):
@@ -217,15 +232,24 @@ def build_contract(plan: AnswerPlan, exposed: dict[str, str]) -> ReplyContract:
 
 
 def composition_violation(draft: ComposedReply, contract: ReplyContract) -> str | None:
-    """Verify declared step and coverage references, not semantic completeness."""
+    """Validate structural coverage and final format, not semantic entailment."""
     if draft.action == "escalate" or draft.promises_an_action:
-        return None  # Never repair a model-requested handoff into automation.
+        return None  # Never repair a handoff or commitment into automation.
     if draft.approved_step != contract.step:
         return "approved_step_mismatch"
     expected = {item["id"] for item in contract.requirements}
-    actual = [item.requirement_id for item in draft.coverage]
-    if len(actual) != len(set(actual)) or set(actual) != expected:
+    actual = [rid for block in draft.answer_blocks for rid in block.requirement_ids]
+    if not expected or len(actual) != len(set(actual)) or set(actual) != expected:
         return "requirement_coverage_mismatch"
-    if any(not _contained(item.excerpt, draft.reply) for item in draft.coverage):
-        return "coverage_excerpt_missing"
-    return None
+    if any(not block.requirement_ids for block in draft.answer_blocks):
+        return "unassigned_answer_block"
+    if any(not block.text.strip() for block in draft.answer_blocks):
+        return "empty_answer_block"
+    if not draft.greeting.strip() or any(c in draft.greeting for c in "\r\n"):
+        return "invalid_greeting"
+    if any(
+        SIGN_OFF.casefold() in text.casefold()
+        for text in [draft.greeting, *(block.text for block in draft.answer_blocks)]
+    ):
+        return "duplicate_sign_off"
+    return reply_violation(draft.render())

@@ -9,7 +9,7 @@ A production-oriented engineering portfolio for a fictional retail support busin
 ## Engineering highlights
 
 - Structured classification, answer planning and conditional reply composition with Pydantic AI and Gemini; Python owns the permitted business step and structural validation.
-- One read-only PostgreSQL policy snapshot per support request, with deterministic required retrieval and optional read-only tools. Short evidence references resolve to application-owned content identities. Selected precise policies use controlled, source-version-bound responses; other replies retain the composer. No vector database or additional agent framework required.
+- One read-only PostgreSQL policy snapshot per support request, with deterministic required retrieval and optional read-only tools. Short evidence references resolve to application-owned content identities. Selected precise policies use controlled, source-version-bound responses; other replies use a structured answer-block composer (see [V2.2 design](docs/quality-architecture-v2-2.md)). No vector database or additional agent framework required.
 - Bounded retries, quota-aware model fallback, persistent admission reservations, provider cooldown, deadlines and technical deferral.
 - Durable event ownership, worker leases, duplicate-processing protection, outbound intent before send, atomic receipt confirmation and positive-evidence reconciliation.
 - Offline automated regression, disposable PostgreSQL integration tests in GitHub Actions, and versioned live AI evaluation with captured evidence, resumable checkpoints and human-reviewed quality gates.

@@ -10,7 +10,7 @@ The workload is low-volume support for a fictional retailer. The supported topol
 | `pipeline.py` | Message ID → persistent processing outcome | Claim, ticket/inbound persistence, skip checks, decision, delivery authorization, receipt and label repair |
 | `classifier.py` / `schemas.py` | Thread text → validated structured classification | Category, language and needs-human signal; schema validation does not establish factual truth |
 | `decide.py` / `rules.py` / `security.py` | Classification + agent output → `Decision` | Deterministic mandatory escalation, business actions and recognizable unsafe-output signatures |
-| `agent.py` / `answer_plan.py` | Thread + policy snapshot → plan, approved step, conditional composition | Deterministic mandatory retrieval, evidence references and coverage checks, read-only optional tools; no shipment or refund execution tools |
+| `agent.py` / `answer_plan.py` | Thread + policy snapshot → plan, approved step, conditional composition | Deterministic mandatory retrieval, evidence references and structural answer-block coverage checks, read-only optional tools; no shipment or refund execution tools |
 | `policy_records.py` / `policy_answers.py` | Exposed snapshot + selected policy references → source identities and controlled responses | Request-local references, exact section revision checks, English/German capacity guidance and valve procedure; unreviewed revisions and unsupported controlled routes hand off |
 | `quota_store.py` / `quota_controller.py` / `rate_limiter.py` / `resilience.py` | Model attempt → admission, response or bounded failure | Namespace policy, per-model budgets and cooldown, retry/fallback, deferral |
 | `db.py` / `reconciliation.py` | Durable work and external receipt evidence → state transitions | Ownership and transaction boundaries; never resend from reconciliation |
@@ -50,7 +50,7 @@ sequenceDiagram
             else Open-ended reply
                 W->>Q: Admit composition attempt
                 W->>M: Compose with approved step and requirements
-                M-->>W: Structured reply and coverage
+                M-->>W: Ordered answer blocks with requirement IDs
             end
             W->>W: Final applicable contract and security checks
         end

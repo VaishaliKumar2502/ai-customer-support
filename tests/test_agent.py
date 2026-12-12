@@ -39,10 +39,12 @@ def plan():
 def draft():
     return ComposedReply(
         action="reply",
-        reply="The finished side faces inside.\n\nHarbor & Pine support",
+        greeting="Hello,",
         approved_step="informational-answer",
         promises_an_action=False,
-        coverage=[{"requirement_id": 1, "excerpt": "The finished side faces inside."}],
+        answer_blocks=[
+            {"requirement_ids": [1], "text": "The finished side faces inside."}
+        ],
     )
 
 
@@ -56,8 +58,8 @@ def policy(monkeypatch):
 @pytest.mark.parametrize("reply", ["", "   ", "\n\t"])
 def test_empty_reply_is_rejected(reply):
     result = draft()
-    result.reply = reply
-    with pytest.raises(ModelRetry, match="reply is empty"):
+    result.answer_blocks[0].text = reply
+    with pytest.raises(ModelRetry, match="empty_answer_block"):
         agent.check_reply(SimpleNamespace(deps=build_contract(plan(), POLICY)), result)
 
 
@@ -72,8 +74,8 @@ def test_empty_reply_is_rejected(reply):
 )
 def test_internal_details_are_rejected(reply):
     result = draft()
-    result.reply = reply
-    with pytest.raises(ModelRetry, match="knowledge base"):
+    result.answer_blocks[0].text = reply
+    with pytest.raises(ModelRetry, match="internal_disclosure"):
         agent.check_reply(SimpleNamespace(deps=build_contract(plan(), POLICY)), result)
 
 
@@ -88,8 +90,8 @@ def test_valid_output_is_accepted():
 def test_writer_handoff_not_retried():
     result = draft()
     result.action = "escalate"
-    result.reply = ""
-    result.coverage = []
+    result.greeting = ""
+    result.answer_blocks = []
     assert (
         agent.check_reply(SimpleNamespace(deps=build_contract(plan(), POLICY)), result)
         is result
@@ -98,7 +100,7 @@ def test_writer_handoff_not_retried():
 
 def test_writer_missing_coverage_requests_repair():
     result = draft()
-    result.coverage = []
+    result.answer_blocks = []
     with pytest.raises(ModelRetry, match="requirement_coverage_mismatch"):
         agent.check_reply(SimpleNamespace(deps=build_contract(plan(), POLICY)), result)
 
@@ -260,7 +262,7 @@ async def test_invalid_plan_cannot_reach_writer(monkeypatch, policy):
 @pytest.mark.asyncio
 async def test_invalid_composition_is_not_approved(monkeypatch, policy):
     result = draft()
-    result.coverage = []
+    result.answer_blocks = []
     monkeypatch.setattr(agent, "run_agent", AsyncMock(side_effect=[plan(), result]))
     outcome = await agent.write_reply("Question", "shelving")
     assert outcome.action == "escalate"
@@ -321,8 +323,7 @@ async def test_uncontrolled_capacity_claim_fails_closed(monkeypatch):
     result = plan()
     result.requirements[0].policy_id = "paddle-boards:2"
     reply = draft()
-    reply.reply = "The board holds 110 kg.\n\nHarbor & Pine support"
-    reply.coverage[0].excerpt = "The board holds 110 kg."
+    reply.answer_blocks[0].text = "The board holds 110 kg."
     monkeypatch.setattr(agent, "run_agent", AsyncMock(side_effect=[result, reply]))
     outcome = await agent.write_reply("Question", "paddle-boards", language="English")
     assert outcome.action == "escalate"
@@ -355,3 +356,36 @@ def test_plan_validation_diagnostics_do_not_log_model_controlled_text(caplog):
         agent.check_plan(ctx, result)
     assert "invalid_requirement_indices=[1]" in caplog.text
     assert "private customer text not a reference" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind,code",
+    [
+        ("commitment", "model_commitment"),
+        ("unsafe_text", "unauthorized_commitment"),
+        ("handoff", "writer_escalation"),
+    ],
+)
+async def test_writer_bypass_preserves_safety(monkeypatch, policy, kind, code):
+    result = draft()
+    if kind == "commitment":
+        result.promises_an_action = True
+    elif kind == "unsafe_text":
+        result.answer_blocks[0].text = "We will ship it."
+    else:
+        result.action = "escalate"
+    monkeypatch.setattr(agent, "run_agent", AsyncMock(side_effect=[plan(), result]))
+    outcome = await agent.write_reply("Question", "shelving")
+    assert outcome.action == "escalate"
+    assert outcome.reason_code == code
+    assert outcome.reply == ""
+
+
+def test_writer_commitment_text_not_repaired():
+    result = draft()
+    result.answer_blocks[0].text = "We will ship it."
+    assert (
+        agent.check_reply(SimpleNamespace(deps=build_contract(plan(), POLICY)), result)
+        is result
+    )
