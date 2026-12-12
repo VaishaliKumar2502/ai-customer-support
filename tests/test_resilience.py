@@ -526,6 +526,7 @@ async def test_support_agent_failure_preserves_category(
     support_mock.assert_awaited_once_with(
         question,
         "shelving",
+        language="English",
     )
 
 

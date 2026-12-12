@@ -16,8 +16,15 @@ async def test_tool_records_exact_return_value():
     )
     with capture_evidence() as records:
         result = await agent.get_section(SimpleNamespace(deps=context), "shelving")
-    assert records == [{"section": "shelving", "content": result}]
-    assert result == "## Test\nText"
+    assert records == [{"section": "shelving", "content": "## Test\nText"}]
+    assert result == [
+        {
+            "policy_id": "shelving:1",
+            "section": "shelving",
+            "title": "Test",
+            "content": "## Test\nText",
+        }
+    ]
 
 
 @pytest.mark.asyncio

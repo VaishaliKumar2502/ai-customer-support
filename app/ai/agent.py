@@ -23,6 +23,8 @@ from app.ai.answer_plan import (
     recover_order,
 )
 from app.ai.evidence import record_section
+from app.ai.policy_answers import controlled_answer, uncontrolled_weight_claim
+from app.ai.policy_records import catalog, policy_records
 from app.ai.resilience import (
     AIServiceUnavailable,
     build_capabilities,
@@ -55,8 +57,11 @@ or affected part numbers. Copy order identifiers exactly; do not infer missing f
 A diagnostic is completed only when the customer confirms it. Derived part identifiers
 must be supported by the customer's model and part details plus retrieved policy.
 
-Create an inventory of every material answer requirement with a verbatim policy
-quote and its section. For recommendations, include relevant eligibility limits,
+Create an inventory of every material answer requirement by selecting the exact
+policy_id from the application-supplied catalog. Never translate, invent or copy
+policy quotations into the reference field. Select the most specific applicable
+records, including all relevant requests; omit unrelated policy records.
+For recommendations, include relevant eligibility limits,
 units, combined quantities, and conditions; do not assume unstated quantities.
 For procedures, include the applicable steps, measurements, timing, thresholds,
 and conditional continuation if provided by policy. Distinguish mandatory from
@@ -166,10 +171,13 @@ async def list_sections(ctx: RunContext[PlanningContext]) -> list[str]:
 
 
 @support_agent.tool
-async def get_section(ctx: RunContext[PlanningContext], section: str) -> str:
+async def get_section(
+    ctx: RunContext[PlanningContext], section: str
+) -> list[dict[str, str]]:
     """Return a further approved policy section from the same snapshot."""
     try:
-        return ctx.deps.policy.expose(section)
+        content = ctx.deps.policy.expose(section)
+        return catalog({section: content})
     except KeyError:
         raise ModelRetry(
             "Section unavailable. Use list_sections or escalate."
@@ -185,9 +193,22 @@ def check_plan(ctx: RunContext[PlanningContext], output: AnswerPlan) -> AnswerPl
         exposed=ctx.deps.policy.exposed,
     ):
         # Do not log model/customer text. A bounded retry can correct structure or hand off.
-        logger.info("ai_quality_validation stage=plan reason_code=%s", code)
+        records = policy_records(ctx.deps.policy.exposed)
+        # Indices/counts only: never log model-controlled IDs, quotations or customer text.
+        invalid = [
+            i
+            for i, item in enumerate(output.requirements, 1)
+            if item.policy_id not in records or not item.instruction.strip()
+        ]
+        logger.info(
+            "ai_quality_validation stage=plan reason_code=%s invalid_requirement_indices=%s catalog_size=%s",
+            code,
+            invalid,
+            len(records),
+        )
         raise ModelRetry(
-            f"Plan validation failed: {code}. Correct it using exact evidence or escalate."
+            f"Plan validation failed: {code}. Use only the exact supplied policy_id values "
+            "and verbatim customer evidence, or escalate."
         )
     return output
 
@@ -226,7 +247,7 @@ def handoff(
     )
 
 
-async def write_reply(thread: str, section: str) -> AgentReply:
+async def write_reply(thread: str, section: str, *, language: str = "") -> AgentReply:
     policy = await asyncio.to_thread(read_policy_snapshot)
     for required in GLOBAL_SECTIONS:
         try:
@@ -249,8 +270,9 @@ async def write_reply(thread: str, section: str) -> AgentReply:
     prompt = json.dumps(
         {
             "classified_section": section,
-            "retrieved_policy": policy.exposed,
+            "retrieved_policy": catalog(policy.exposed),
             "customer_thread": thread,
+            "customer_language": language,
         },
         ensure_ascii=False,
     )
@@ -273,13 +295,36 @@ async def write_reply(thread: str, section: str) -> AgentReply:
         step = resolve_issue(plan.issue)
         if step not in CUSTOMER_STEPS:
             return handoff("business_rule", issue=plan.issue, step=step)
+    contract = build_contract(plan, policy.exposed)
+    controlled = controlled_answer(
+        section=section,
+        step=contract.step,
+        selected_ids={item.policy_id for item in plan.requirements},
+        exposed=policy.exposed,
+        thread=thread,
+        language=language,
+    )
+    if controlled is not None:
+        logger.info("ai_controlled_answer reason_code=%s", controlled.reason_code)
+        if controlled.reply is None:
+            return handoff(controlled.reason_code)
+        return SupportOutcome(
+            action="reply",
+            reply=controlled.reply,
+            reasoning="Application-owned policy answer",
+            enough_information=True,
+            promises_an_action=False,
+            issue=plan.issue,
+            approved_step=contract.step if plan.issue else None,
+            reason_code=controlled.reason_code,
+        )
     if writer_limit < 1:
         raise AIServiceUnavailable("Support request limit does not allow composition")
 
-    contract = build_contract(plan)
     writer_prompt = json.dumps(
         {
             "customer_thread": thread,
+            "customer_language": language,
             "retrieved_policy": policy.exposed,
             "known_facts": plan.known_facts,
             "missing_facts": plan.missing_facts,
@@ -298,6 +343,10 @@ async def write_reply(thread: str, section: str) -> AgentReply:
     )
     if draft.action == "escalate":
         return handoff("writer_escalation")
+    if not draft.promises_an_action and uncontrolled_weight_claim(
+        draft.reply, policy.exposed
+    ):
+        return handoff("capacity_requires_controlled_policy")
     if code := composition_violation(draft, contract):
         return handoff(code)
     return SupportOutcome(

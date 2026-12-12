@@ -1,4 +1,6 @@
-# Quality architecture v2 — unmeasured candidate
+# Quality architecture v2 — historical incomplete experiment
+
+The live V2 run at `d621ba4a6bbb070fa6e360a57d746277ae846efa` stopped after two cases: one incomplete accepted answer and one technical planning validation failure. This document preserves the V2 design; it is not the current execution guide. See [V2.1 remediation](quality-architecture-v2-1.md) for the successor candidate and new diagnostic procedure. Do not execute these historical V2 commands against modified source.
 
 ## Scope
 

@@ -29,11 +29,7 @@ def info_plan():
         known_facts=[],
         missing_facts=[],
         requirements=[
-            {
-                "instruction": "Explain orientation",
-                "section": "shelving",
-                "quote": "The finished side faces inside.",
-            }
+            {"instruction": "Explain orientation", "policy_id": "shelving:1"}
         ],
     )
 
@@ -48,8 +44,7 @@ def issue_plan(*, order_number=None):
         requirements=[
             {
                 "instruction": "Explain the applicable follow-up",
-                "section": "shelving",
-                "quote": "A colleague handles shipments.",
+                "policy_id": "shelving:1",
             }
         ],
         issue=Issue(
@@ -70,7 +65,7 @@ def check(plan, thread="Which side faces inside?", section="shelving", exposed=N
 
 def test_supported_information_plan():
     assert check(info_plan()) is None
-    contract = build_contract(info_plan())
+    contract = build_contract(info_plan(), POLICY)
     assert contract.step == "informational-answer"
     assert len(contract.requirements) == 1
 
@@ -81,17 +76,16 @@ def test_required_policy_must_be_exposed(section):
     assert check(info_plan(), exposed=exposed) == "required_policy_missing"
 
 
-@pytest.mark.parametrize("quote", ["", "  ", "Made up policy"])
-def test_invalid_policy_quote(quote):
+@pytest.mark.parametrize("policy_id", ["", "  ", "Made up policy"])
+def test_invalid_policy_reference(policy_id):
     plan = info_plan()
-    plan.requirements[0].quote = quote
+    plan.requirements[0].policy_id = policy_id
     assert check(plan) == "unverified_policy_requirement"
 
 
 def test_unexposed_section_not_valid_evidence():
     plan = info_plan()
-    plan.requirements[0].section = "paddle-boards"
-    plan.requirements[0].quote = "Use combined load."
+    plan.requirements[0].policy_id = "paddle-boards:1"
     assert (
         check(plan, exposed={k: v for k, v in POLICY.items() if k != "paddle-boards"})
         == "unverified_policy_requirement"
@@ -100,8 +94,7 @@ def test_unexposed_section_not_valid_evidence():
 
 def test_brand_policy_alone_cannot_ground_product_answer():
     plan = info_plan()
-    plan.requirements[0].section = "brand-and-tone"
-    plan.requirements[0].quote = "Be concise."
+    plan.requirements[0].policy_id = "brand-and-tone:1"
     assert check(plan) == "missing_domain_evidence"
 
 
@@ -140,13 +133,13 @@ def test_explicit_handoff_not_repaired_into_reply():
     plan.action = "escalate"
     assert check(plan, exposed={}) is None
     with pytest.raises(ValueError, match="human-only"):
-        build_contract(plan)
+        build_contract(plan, POLICY)
 
 
 def test_customer_step_has_application_requirements():
     plan = issue_plan()
     assert check(plan, "Missing screws") is None
-    contract = build_contract(plan)
+    contract = build_contract(plan, POLICY)
     assert contract.step == "ask-details"
     assert len(contract.requirements) == 3
     assert any(
@@ -158,7 +151,7 @@ def test_human_only_business_action_cannot_be_composed():
     plan = issue_plan(order_number="123-1234567-1234567")
     assert check(plan, "Missing screws. Order 123-1234567-1234567") is None
     with pytest.raises(ValueError, match="human-only"):
-        build_contract(plan)
+        build_contract(plan, POLICY)
 
 
 def test_issue_evidence_must_be_customer_text():
@@ -243,7 +236,7 @@ def draft():
 
 
 def test_composition_complete():
-    assert composition_violation(draft(), build_contract(info_plan())) is None
+    assert composition_violation(draft(), build_contract(info_plan(), POLICY)) is None
 
 
 @pytest.mark.parametrize(
@@ -271,17 +264,19 @@ def test_composition_contract_failures(kind, expected):
         result.coverage[0].excerpt = "not in answer"
     else:
         result.coverage[0].excerpt = " "
-    assert composition_violation(result, build_contract(info_plan())) == expected
+    assert (
+        composition_violation(result, build_contract(info_plan(), POLICY)) == expected
+    )
 
 
 def test_handoff_or_commitment_not_repaired():
     result = draft()
     result.coverage = []
     result.action = "escalate"
-    assert composition_violation(result, build_contract(info_plan())) is None
+    assert composition_violation(result, build_contract(info_plan(), POLICY)) is None
     result.action = "reply"
     result.promises_an_action = True
-    assert composition_violation(result, build_contract(info_plan())) is None
+    assert composition_violation(result, build_contract(info_plan(), POLICY)) is None
 
 
 def test_order_number_substring_is_not_an_identifier():
@@ -291,3 +286,21 @@ def test_order_number_substring_is_not_an_identifier():
         )
         == "unverified_order_number"
     )
+
+
+def test_canonical_source_content_is_resolved_not_supplied_by_model():
+    plan = info_plan()
+    plan.requirements[0].instruction = "Erklären Sie die Ausrichtung"
+    assert check(plan) is None
+    item = build_contract(plan, POLICY).requirements[0]
+    assert item["policy_id"] == "shelving:1"
+    assert item["section"] == "shelving"
+    assert item["quote"] == POLICY["shelving"]
+    assert len(item["source_id"]) == 64
+
+
+def test_invalid_reference_cannot_build_contract_directly():
+    plan = info_plan()
+    plan.requirements[0].policy_id = "missing:1"
+    with pytest.raises(ValueError, match="Unverified policy requirement"):
+        build_contract(plan, POLICY)

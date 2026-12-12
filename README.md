@@ -4,12 +4,12 @@ A production-oriented engineering portfolio for a fictional retail support busin
 
 **Release scope: controlled sandbox demonstration only.** Routing passed on the curated 24-case dataset; strict answer quality failed. Do not enable unattended real-customer email delivery. This is not a claim of enterprise production readiness.
 
-> **Quality architecture v2 candidate:** policy-backed planning, application-approved next steps, constrained composition and structural contract checks are implemented on the improvement branch. New live semantic evidence is pending. The dashboard intentionally continues to replay the historical evaluated revision. See [quality architecture v2](docs/quality-architecture-v2.md).
+> **Quality architecture V2.1 candidate:** V2 stopped after two cases (one incomplete answer, one planning validation failure). V2.1 uses request-scoped policy references and version-bound deterministic English/German responses for selected capacity and valve-check policies. Its live quality is not yet verified. The dashboard continues to replay the historical reviewed revision. See [V2.1 remediation](docs/quality-architecture-v2-1.md) and [historical V2 design](docs/quality-architecture-v2.md).
 
 ## Engineering highlights
 
 - Structured classification, answer planning and conditional reply composition with Pydantic AI and Gemini; Python owns the permitted business step and structural validation.
-- One read-only PostgreSQL policy snapshot per support request, with deterministic required retrieval and optional read-only tools. No vector database or additional agent framework required.
+- One read-only PostgreSQL policy snapshot per support request, with deterministic required retrieval and optional read-only tools. Short evidence references resolve to application-owned content identities. Selected precise policies use controlled, source-version-bound responses; other replies retain the composer. No vector database or additional agent framework required.
 - Bounded retries, quota-aware model fallback, persistent admission reservations, provider cooldown, deadlines and technical deferral.
 - Durable event ownership, worker leases, duplicate-processing protection, outbound intent before send, atomic receipt confirmation and positive-evidence reconciliation.
 - Offline automated regression, disposable PostgreSQL integration tests in GitHub Actions, and versioned live AI evaluation with captured evidence, resumable checkpoints and human-reviewed quality gates.
@@ -43,7 +43,9 @@ flowchart LR
     A --> K[Per-request policy snapshot]
     A --> R[Python plan and business validation]
     R --> W[Conditional reply composer]
-    W --> F[Contract and final safeguards]
+    R --> T[Controlled policy renderer]
+    T --> F[Contract and final safeguards]
+    W --> F
     F --> R
     R --> P
     P --> L[Durable delivery ledger]
@@ -132,7 +134,7 @@ For a single authorized synthetic email demonstration, follow [demo and release]
 - [Architecture decision records](docs/architecture-decisions.md)
 - [Operations, readiness and troubleshooting](docs/portfolio-operations.md)
 - [Containerized deployment and static hosting](docs/deployment.md)
-- [Bounded answer-quality remediation plan](docs/quality-remediation.md)
+- [Bounded answer-quality remediation plan](docs/quality-remediation.md) and [V2.1 experiment](docs/quality-architecture-v2-1.md)
 - [Controlled demo and release checklist](docs/demo-and-release.md)
 - [AI reliability](docs/ai-reliability.md), [delivery reliability](docs/email-delivery-reliability.md), [worker execution](docs/worker-execution.md)
 - [Routing evaluation](docs/ai-evaluation.md), [reply review](docs/reply-quality-evaluation.md), [resume mechanics](docs/evaluation-resume.md), [security safeguards](docs/ai-security.md)

@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.ai.policy_records import policy_records
 from app.ai.rules import CUSTOMER_STEPS, resolve_issue
 from app.ai.schemas import AgentReply, Issue
 
@@ -48,9 +49,8 @@ class PolicyRequirement(BaseModel):
     instruction: str = Field(
         description="One decision-critical item the reply must communicate"
     )
-    section: str = Field(description="Retrieved policy section containing the evidence")
-    quote: str = Field(
-        description="Exact, nonempty supporting excerpt from that section"
+    policy_id: str = Field(
+        description="Copy the application-assigned policy_id from the supplied catalog"
     )
 
 
@@ -124,7 +124,7 @@ def recover_order(issue: Issue, text: str) -> None:
 def plan_violation(
     plan: AnswerPlan, *, thread: str, section: str, exposed: dict[str, str]
 ) -> str | None:
-    """Validate provenance and shape; do not infer semantic entailment from quotes."""
+    """Validate policy reference membership and customer evidence shape, not entailment."""
     if plan.action == "escalate":
         return None
     if plan.reason != "supported" or plan.intent == "unsupported":
@@ -134,13 +134,16 @@ def plan_violation(
     text = customer_text(thread)
     if any(not _contained(fact, text) for fact in plan.known_facts):
         return "unverified_customer_fact"
+    records = policy_records(exposed)
     if not plan.requirements or any(
-        not item.instruction.strip()
-        or not _contained(item.quote, exposed.get(item.section, ""))
+        not item.instruction.strip() or item.policy_id not in records
         for item in plan.requirements
     ):
         return "unverified_policy_requirement"
-    if not any(item.section not in GLOBAL_SECTIONS for item in plan.requirements):
+    if not any(
+        records[item.policy_id].section not in GLOBAL_SECTIONS
+        for item in plan.requirements
+    ):
         return "missing_domain_evidence"
     if (plan.intent == "product_issue") != (plan.issue is not None):
         return "issue_intent_mismatch"
@@ -170,12 +173,26 @@ def plan_violation(
     return None
 
 
-def build_contract(plan: AnswerPlan) -> ReplyContract:
+def build_contract(plan: AnswerPlan, exposed: dict[str, str]) -> ReplyContract:
     """Python selects the allowed next step before any customer-facing generation."""
     step = resolve_issue(plan.issue) if plan.issue else "informational-answer"
     if plan.action != "continue" or (plan.issue and step not in CUSTOMER_STEPS):
         raise ValueError("A human-only plan must not be composed")
-    requirements = [item.model_dump() for item in plan.requirements]
+    records = policy_records(exposed)
+    requirements = []
+    for item in plan.requirements:
+        if item.policy_id not in records or not item.instruction.strip():
+            raise ValueError("Unverified policy requirement")
+        record = records[item.policy_id]
+        requirements.append(
+            {
+                "instruction": item.instruction,
+                "policy_id": record.policy_id,
+                "source_id": record.source_id,
+                "section": record.section,
+                "quote": record.content,
+            }
+        )
     if step == "ask-details":
         requirements.append(
             {

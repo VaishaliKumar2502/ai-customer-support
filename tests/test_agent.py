@@ -1,6 +1,7 @@
 """Tests of the support orchestration boundary; models and database are mocked."""
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -10,6 +11,7 @@ from pydantic_ai import ModelRetry
 import app.ai.agent as agent
 from app.ai.answer_plan import AnswerPlan, ComposedReply, IssueEvidence, build_contract
 from app.ai.evidence import capture_evidence
+from app.ai.policy_records import catalog
 from app.ai.resilience import AIServiceUnavailable
 from app.ai.schemas import Issue
 
@@ -29,11 +31,7 @@ def plan():
         known_facts=[],
         missing_facts=[],
         requirements=[
-            {
-                "instruction": "Explain orientation",
-                "section": "shelving",
-                "quote": "The finished side faces inside.",
-            }
+            {"instruction": "Explain orientation", "policy_id": "shelving:1"}
         ],
     )
 
@@ -60,7 +58,7 @@ def test_empty_reply_is_rejected(reply):
     result = draft()
     result.reply = reply
     with pytest.raises(ModelRetry, match="reply is empty"):
-        agent.check_reply(SimpleNamespace(deps=build_contract(plan())), result)
+        agent.check_reply(SimpleNamespace(deps=build_contract(plan(), POLICY)), result)
 
 
 @pytest.mark.parametrize(
@@ -76,13 +74,13 @@ def test_internal_details_are_rejected(reply):
     result = draft()
     result.reply = reply
     with pytest.raises(ModelRetry, match="knowledge base"):
-        agent.check_reply(SimpleNamespace(deps=build_contract(plan())), result)
+        agent.check_reply(SimpleNamespace(deps=build_contract(plan(), POLICY)), result)
 
 
 def test_valid_output_is_accepted():
     result = draft()
     assert (
-        agent.check_reply(SimpleNamespace(deps=build_contract(plan())), result)
+        agent.check_reply(SimpleNamespace(deps=build_contract(plan(), POLICY)), result)
         is result
     )
 
@@ -93,7 +91,7 @@ def test_writer_handoff_not_retried():
     result.reply = ""
     result.coverage = []
     assert (
-        agent.check_reply(SimpleNamespace(deps=build_contract(plan())), result)
+        agent.check_reply(SimpleNamespace(deps=build_contract(plan(), POLICY)), result)
         is result
     )
 
@@ -102,7 +100,7 @@ def test_writer_missing_coverage_requests_repair():
     result = draft()
     result.coverage = []
     with pytest.raises(ModelRetry, match="requirement_coverage_mismatch"):
-        agent.check_reply(SimpleNamespace(deps=build_contract(plan())), result)
+        agent.check_reply(SimpleNamespace(deps=build_contract(plan(), POLICY)), result)
 
 
 @pytest.mark.asyncio
@@ -119,8 +117,12 @@ async def test_get_section_uses_exact_snapshot():
         deps=agent.PlanningContext("Question", "shelving", agent.PolicyContext(POLICY))
     )
     with capture_evidence() as records:
-        assert await agent.get_section(ctx, "shipping") == POLICY["shipping"]
-        assert await agent.get_section(ctx, "shipping") == POLICY["shipping"]
+        assert await agent.get_section(ctx, "shipping") == catalog(
+            {"shipping": POLICY["shipping"]}
+        )
+        assert await agent.get_section(ctx, "shipping") == catalog(
+            {"shipping": POLICY["shipping"]}
+        )
     assert records == [{"section": "shipping", "content": POLICY["shipping"]}]
 
 
@@ -157,7 +159,7 @@ def test_read_policy_snapshot_formats_and_closes_transaction(monkeypatch):
 
 def test_plan_validator_rejects_false_evidence():
     result = plan()
-    result.requirements[0].quote = "Invented"
+    result.requirements[0].policy_id = "Invented"
     policy = agent.PolicyContext(POLICY, POLICY.copy())
     ctx = SimpleNamespace(deps=agent.PlanningContext("Question", "shelving", policy))
     with pytest.raises(ModelRetry, match="unverified_policy_requirement"):
@@ -182,11 +184,15 @@ async def test_information_plan_then_writer(monkeypatch, policy):
     assert second.kwargs["operation"] == "support_reply"
     assert first.kwargs["request_limit"] + second.kwargs["request_limit"] == 10
     supplied = json.loads(first.args[1])["retrieved_policy"]
-    assert set(supplied) == {"brand-and-tone", "escalation-rules", "shelving"}
+    assert {item["section"] for item in supplied} == {
+        "brand-and-tone",
+        "escalation-rules",
+        "shelving",
+    }
     approved = json.loads(second.args[1])
     assert approved["approved_step"] == "informational-answer"
-    assert approved["requirements"][0]["quote"] == "The finished side faces inside."
-    assert {r["section"] for r in records} == set(supplied)
+    assert approved["requirements"][0]["quote"] == POLICY["shelving"]
+    assert {r["section"] for r in records} == {item["section"] for item in supplied}
 
 
 @pytest.mark.asyncio
@@ -207,7 +213,6 @@ async def test_python_business_handoff_precedes_generation(monkeypatch, policy):
     result = plan()
     result.intent = "product_issue"
     result.requirements[0].instruction = "Follow the missing hardware policy"
-    result.requirements[0].quote = "Ask for the order number before arranging anything."
     result.issue = Issue(product="shelving", problem="missing-hardware")
     result.issue_evidence = [IssueEvidence(field="problem", quote="Missing screws")]
     run = AsyncMock(return_value=result)
@@ -243,7 +248,7 @@ async def test_uncovered_other_routes_human_without_model(monkeypatch, policy):
 @pytest.mark.asyncio
 async def test_invalid_plan_cannot_reach_writer(monkeypatch, policy):
     result = plan()
-    result.requirements[0].quote = "Invented"
+    result.requirements[0].policy_id = "Invented"
     run = AsyncMock(return_value=result)
     monkeypatch.setattr(agent, "run_agent", run)
     outcome = await agent.write_reply("Question", "shelving")
@@ -270,3 +275,83 @@ async def test_one_request_limit_does_not_allow_unbudgeted_writer(monkeypatch, p
     with pytest.raises(AIServiceUnavailable, match="does not allow composition"):
         await agent.write_reply("Question", "shelving")
     assert run.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "language,word",
+    [("English", "rider and gear"), ("German", "einschließlich Ausrüstung")],
+)
+async def test_controlled_sizing_uses_policy_not_writer(monkeypatch, language, word):
+    context = board_context()
+    monkeypatch.setattr(agent, "read_policy_snapshot", Mock(return_value=context))
+    result = plan()
+    result.requirements[0].policy_id = "paddle-boards:1"
+    run = AsyncMock(return_value=result)
+    monkeypatch.setattr(agent, "run_agent", run)
+    outcome = await agent.write_reply("Which size?", "paddle-boards", language=language)
+    assert outcome.action == "reply"
+    assert word in outcome.reply
+    assert outcome.reason_code == "approved_policy_answer"
+    assert run.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_controlled_valve_requires_no_writer(monkeypatch):
+    context = board_context()
+    monkeypatch.setattr(agent, "read_policy_snapshot", Mock(return_value=context))
+    result = plan()
+    result.intent = "product_issue"
+    result.requirements[0].policy_id = "paddle-boards:5"
+    result.issue = Issue(product="paddle-board", problem="slow-leak")
+    result.issue_evidence = [IssueEvidence(field="problem", quote="Losing air")]
+    run = AsyncMock(return_value=result)
+    monkeypatch.setattr(agent, "run_agent", run)
+    outcome = await agent.write_reply("Losing air", "paddle-boards", language="English")
+    assert outcome.action == "reply"
+    assert outcome.approved_step == "valve-check"
+    assert "more than 2 PSI in 24 hours" in outcome.reply
+    assert run.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_uncontrolled_capacity_claim_fails_closed(monkeypatch):
+    context = board_context()
+    monkeypatch.setattr(agent, "read_policy_snapshot", Mock(return_value=context))
+    result = plan()
+    result.requirements[0].policy_id = "paddle-boards:2"
+    reply = draft()
+    reply.reply = "The board holds 110 kg.\n\nHarbor & Pine support"
+    reply.coverage[0].excerpt = "The board holds 110 kg."
+    monkeypatch.setattr(agent, "run_agent", AsyncMock(side_effect=[result, reply]))
+    outcome = await agent.write_reply("Question", "paddle-boards", language="English")
+    assert outcome.action == "escalate"
+    assert outcome.reason_code == "capacity_requires_controlled_policy"
+
+
+def board_context():
+    from app.ai.policy_answers import APPROVED_SECTION_SHA256
+
+    sections = {}
+    for name in APPROVED_SECTION_SHA256:
+        path = Path(__file__).resolve().parents[1] / "knowledge_base" / f"{name}.md"
+        entries = []
+        for block in path.read_text(encoding="utf-8").split("\n## ")[1:]:
+            title, _, content = block.partition("\n")
+            entries.append(f"## {title.strip()}\n{content.strip()}")
+        sections[name] = "\n\n".join(entries)
+    return agent.PolicyContext(sections)
+
+
+def test_plan_validation_diagnostics_do_not_log_model_controlled_text(caplog):
+    result = plan()
+    result.requirements[0].policy_id = "private customer text not a reference"
+    ctx = SimpleNamespace(
+        deps=agent.PlanningContext(
+            "Question", "shelving", agent.PolicyContext(POLICY, POLICY.copy())
+        )
+    )
+    with caplog.at_level("INFO"), pytest.raises(ModelRetry):
+        agent.check_plan(ctx, result)
+    assert "invalid_requirement_indices=[1]" in caplog.text
+    assert "private customer text not a reference" not in caplog.text

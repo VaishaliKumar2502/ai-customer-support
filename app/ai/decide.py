@@ -93,6 +93,7 @@ async def decide(
         answer = await write_reply(
             thread,
             classification.section,
+            language=classification.language,
         )
 
     except AIServiceUnavailable as error:
@@ -158,14 +159,21 @@ async def decide(
     # Stage 6: Approved automated reply
     # --------------------------------------------------
 
+    code = (
+        "approved_policy_answer"
+        if isinstance(answer, SupportOutcome)
+        and answer.reason_code == "approved_policy_answer"
+        else "approved"
+    )
     logger.info(
-        "ai_decision action=reply section=%s reason_code=approved",
+        "ai_decision action=reply section=%s reason_code=%s",
         classification.section,
+        code,
     )
     return Decision(
         action="reply",
         section=classification.section,
         reply=answer.reply,
         reason=answer.reasoning,
-        reason_code="approved",
+        reason_code=code,
     )

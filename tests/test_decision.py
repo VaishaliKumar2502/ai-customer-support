@@ -143,6 +143,7 @@ async def test_decision_safety_rules(
     support.assert_awaited_once_with(
         QUESTION,
         "shelving",
+        language="English",
     )
 
     if expected_action == "escalate":
@@ -374,3 +375,20 @@ async def test_invalid_application_step_cannot_be_authorized(mocked_agents):
     assert result.action == "escalate"
     assert result.proposed_action is None
     assert result.reason_code == "approved_step_mismatch"
+
+
+async def test_controlled_answer_reason_survives_final_validation(mocked_agents):
+    from app.ai.answer_plan import SupportOutcome
+
+    _, support = mocked_agents
+    support.return_value = SupportOutcome(
+        action="reply",
+        reply="Conditional policy guidance.\n\nHarbor & Pine support",
+        reasoning="Application-owned policy answer",
+        enough_information=True,
+        promises_an_action=False,
+        reason_code="approved_policy_answer",
+    )
+    decision = await decision_module.decide(QUESTION)
+    assert decision.action == "reply"
+    assert decision.reason_code == "approved_policy_answer"

@@ -10,7 +10,8 @@ The workload is low-volume support for a fictional retailer. The supported topol
 | `pipeline.py` | Message ID → persistent processing outcome | Claim, ticket/inbound persistence, skip checks, decision, delivery authorization, receipt and label repair |
 | `classifier.py` / `schemas.py` | Thread text → validated structured classification | Category, language and needs-human signal; schema validation does not establish factual truth |
 | `decide.py` / `rules.py` / `security.py` | Classification + agent output → `Decision` | Deterministic mandatory escalation, business actions and recognizable unsafe-output signatures |
-| `agent.py` / `answer_plan.py` | Thread + policy snapshot → plan, approved step, conditional composition | Deterministic mandatory retrieval, evidence and coverage checks, read-only optional tools; no shipment or refund execution tools |
+| `agent.py` / `answer_plan.py` | Thread + policy snapshot → plan, approved step, conditional composition | Deterministic mandatory retrieval, evidence references and coverage checks, read-only optional tools; no shipment or refund execution tools |
+| `policy_records.py` / `policy_answers.py` | Exposed snapshot + selected policy references → source identities and controlled responses | Request-local references, exact section revision checks, English/German capacity guidance and valve procedure; unreviewed revisions and unsupported controlled routes hand off |
 | `quota_store.py` / `quota_controller.py` / `rate_limiter.py` / `resilience.py` | Model attempt → admission, response or bounded failure | Namespace policy, per-model budgets and cooldown, retry/fallback, deferral |
 | `db.py` / `reconciliation.py` | Durable work and external receipt evidence → state transitions | Ownership and transaction boundaries; never resend from reconciliation |
 | `main.py` / `ops.py` / `dashboard/` | HTTP GET → historical evidence, status or aggregate counts | Separate read-only API; live DB access explicitly enabled; no email or model activity |
@@ -44,10 +45,14 @@ sequenceDiagram
         M-->>W: Structured answer plan
         W->>W: Validate plan and resolve permitted business step
         opt Customer-facing reply permitted
-            W->>Q: Admit composition attempt
-            W->>M: Compose with approved step and requirements
-            M-->>W: Structured reply and coverage
-            W->>W: Contract and final security checks
+            alt Covered controlled policy
+                W->>W: Check source revisions and render fixed conditional guidance
+            else Open-ended reply
+                W->>Q: Admit composition attempt
+                W->>M: Compose with approved step and requirements
+                M-->>W: Structured reply and coverage
+            end
+            W->>W: Final applicable contract and security checks
         end
     end
     W-->>P: Reply or fixed human handoff
@@ -60,7 +65,7 @@ sequenceDiagram
     P->>DB: Record labels applied
 ```
 
-The diagram describes the v2 candidate implementation, not a measured new semantic result. See [quality architecture v2](quality-architecture-v2.md). The diagram simplifies retries and validation. The classifier runs before mandatory attachment/instruction-override checks. A technical deferral can prevent a send. The system does not perform a live refund or ship a replacement; proposed actions go to a human. No database lock is held during Gmail or Gemini requests.
+The diagram describes the V2.1 candidate implementation, not a measured new semantic result. See [V2.1 remediation](quality-architecture-v2-1.md). The diagram simplifies retries and validation. The classifier runs before mandatory attachment/instruction-override checks. A technical deferral can prevent a send. The system does not perform a live refund or ship a replacement; proposed actions go to a human. No database lock is held during Gmail or Gemini requests.
 
 ## Event lifecycle
 
