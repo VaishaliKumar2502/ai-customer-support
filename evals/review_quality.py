@@ -47,6 +47,12 @@ def check_inputs(report: dict, snapshot: dict) -> tuple[dict, dict]:
     require(len(names) == len(set(names)), "Duplicate result names")
     require(set(names) <= cases.keys(), "Unknown result names")
     require(report["selected_cases"] == names, "Incomplete or inconsistent selection")
+    if "resume_version" in report:
+        require(report.get("integrity_failed") is False, "Knowledge integrity failed")
+        require(
+            report.get("verified_case_names") == names,
+            "Not every result has a verified checkpoint",
+        )
     for row in results:
         case = cases[row["name"]]
         require(row["expected_action"] == case["action"], "Expected action mismatch")

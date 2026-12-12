@@ -25,7 +25,13 @@ from evals.decision_metrics import (
     summarize,
     validate_cases,
 )
-from evals.knowledge_snapshot import load_live_sections, read_json, validate_snapshot
+from evals.knowledge_snapshot import (
+    digest,
+    load_live_sections,
+    read_json,
+    validate_snapshot,
+)
+from evals.resume import RESUME_VERSION, load_prefix, source_fingerprint
 
 
 async def evaluate_cases(
@@ -56,8 +62,20 @@ async def evaluate_cases(
                 )
                 row = evaluate_decision(case, decision, perf_counter() - started)
         except deferral_errors as error:
-            row = failed_case(
-                case, "deferred", perf_counter() - started, type(error).__name__
+            reason = getattr(error, "reason", None)
+            retry_after = getattr(error, "retry_after", None)
+            row = replace(
+                failed_case(
+                    case, "deferred", perf_counter() - started, type(error).__name__
+                ),
+                error_reason=reason if isinstance(reason, str) else None,
+                retry_after_seconds=(
+                    retry_after
+                    if isinstance(retry_after, (int, float))
+                    and math.isfinite(retry_after)
+                    and retry_after >= 0
+                    else None
+                ),
             )
         except Exception as error:  # noqa: BLE001
             # This is the evaluation boundary, not application business logic.
@@ -72,6 +90,10 @@ async def evaluate_cases(
 
 class KnowledgeVerificationError(RuntimeError):
     """Knowledge cannot be verified against the reviewed snapshot."""
+
+
+class KnowledgeUnavailableError(KnowledgeVerificationError):
+    """Read-only verification exhausted its connectivity retry budget."""
 
 
 async def verify_live_knowledge(
@@ -90,7 +112,7 @@ async def verify_live_knowledge(
             actual = await asyncio.to_thread(load)
         except transient_errors as error:
             if attempt == attempts - 1:
-                raise KnowledgeVerificationError(
+                raise KnowledgeUnavailableError(
                     f"Knowledge database unavailable ({type(error).__name__})"
                 ) from error
             logging.getLogger(__name__).warning(
@@ -187,12 +209,13 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
         if snapshot["sha256"] != args.knowledge_revision:
             raise ValueError("Knowledge revision does not match snapshot")
     path = args.output
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Refuse overwrite, including symlinks at the destination.
-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    os.close(fd)
     rows = []
     report = {
+        "resume_version": RESUME_VERSION,
+        "source_fingerprint": source_fingerprint(),
+        "verified_case_names": [],
+        "integrity_failed": False,
+        "resume_history": [],
         "dataset_version": DATASET_VERSION,
         "dataset_sha256": hashlib.sha256(
             json.dumps(DECISION_CASES, sort_keys=True, ensure_ascii=False).encode()
@@ -215,8 +238,31 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
             "requests_per_minute": settings.ai_requests_per_minute,
             "tokens_per_minute": settings.ai_tokens_per_minute,
             "requests_per_day": settings.ai_requests_per_day,
+            "execution_settings": {
+                key: value
+                for key, value in settings.model_dump().items()
+                if key.startswith("ai_") or key.startswith("db_")
+            },
         },
     }
+    if args.resume_from is not None:
+        previous = read_json(args.resume_from)
+        rows = load_prefix(previous, report, cases, expected_sections)
+        report["verified_case_names"] = [row.name for row in rows]
+        report["resume_history"] = [
+            *previous["resume_history"],
+            {
+                "parent_sha256": digest(previous),
+                "reused_cases": [row.name for row in rows],
+                "discarded_attempts": previous["results"][len(rows) :],
+                "parent_verification_error": previous.get("verification_error"),
+            },
+        ]
+        print(f"Resuming: {len(rows)} verified cases reused", flush=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Refuse overwrite, including symlinks at the destination.
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.close(fd)
 
     def checkpoint() -> dict:
         metrics = summarize(rows)
@@ -251,8 +297,10 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
             await verify_live_knowledge(
                 expected_sections, load_live_sections, (OperationalError,)
             )
+        if rows and len(rows) < len(cases) and args.pause_seconds:
+            await asyncio.sleep(args.pause_seconds)
         async for row in evaluate_cases(
-            cases,
+            cases[len(rows) :],
             decide_with_deadline,
             (QuotaDeferred, QuotaStorageUnavailable),
             args.pause_seconds,
@@ -267,17 +315,28 @@ async def run(args: argparse.Namespace, cases: Sequence[dict]) -> int:
                 raise KnowledgeVerificationError(
                     "Retrieved knowledge differs from snapshot"
                 )
+            if expected_sections is not None and row.status == "ok":
+                await verify_live_knowledge(
+                    expected_sections, load_live_sections, (OperationalError,)
+                )
+                report["verified_case_names"].append(row.name)
+                checkpoint()
             print(
                 f"{row.name}: {row.status} "
-                f"section={row.actual_section} action={row.actual_action}",
+                f"section={row.actual_section} action={row.actual_action} "
+                f"error={row.error_type} reason={row.error_reason} "
+                f"retry_after={row.retry_after_seconds}",
                 flush=True,
             )
         if expected_sections is not None:
             await verify_live_knowledge(
                 expected_sections, load_live_sections, (OperationalError,)
             )
+            if source_fingerprint() != report["source_fingerprint"]:
+                raise KnowledgeVerificationError("Evaluation source changed during run")
             report["knowledge_verified"] = True
     except KnowledgeVerificationError as error:
+        report["integrity_failed"] = not isinstance(error, KnowledgeUnavailableError)
         report["verification_error"] = str(error)
         logging.getLogger(__name__).error("evaluation_verification_failed: %s", error)
     finally:
@@ -311,6 +370,11 @@ def main() -> int:
         "--case", action="append", help="Select case by name; repeatable"
     )
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--resume-from",
+        type=Path,
+        help="Reuse a verified prefix from a compatible report",
+    )
     parser.add_argument("--pause-seconds", type=float, default=0.0)
     parser.add_argument("--source-revision", help="Source commit or build identifier")
     parser.add_argument(
@@ -347,13 +411,18 @@ def main() -> int:
         or args.knowledge_snapshot is None
     ):
         parser.error("Evidence mode requires replies, both revisions and a snapshot")
+    if args.resume_from is not None and (not args.all or not args.include_evidence):
+        parser.error("Resume requires --all and --include-evidence")
     if not math.isfinite(args.pause_seconds) or args.pause_seconds < 0:
         parser.error("--pause-seconds must be finite and nonnegative")
     try:
         cases = select_cases(args)
     except ValueError as error:
         parser.error(str(error))
-    return asyncio.run(run(args, cases))
+    try:
+        return asyncio.run(run(args, cases))
+    except (ValueError, FileExistsError) as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":

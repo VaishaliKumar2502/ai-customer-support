@@ -59,3 +59,42 @@ async def test_retention_must_cover_quota_window(monkeypatch):
     with pytest.raises(QuotaStorageUnavailable, match="retention"):
         await PostgresQuotaStore()._ensure_policy(conn)
     conn.execute.assert_not_awaited()
+
+
+async def test_complete_reservation_timeout_fails_closed(monkeypatch):
+    store = PostgresQuotaStore()
+    monkeypatch.setattr(settings, "ai_quota_db_timeout_seconds", 0.01)
+    settled = asyncio.Event()
+
+    async def slow_reserve(*args):
+        try:
+            await asyncio.sleep(10)
+        finally:
+            settled.set()
+
+    monkeypatch.setattr(store, "_reserve", slow_reserve)
+    with pytest.raises(QuotaStorageUnavailable) as error:
+        await store.reserve("primary", 100)
+    assert error.value.reason == "quota-storage-timeout"
+    assert settled.is_set()
+
+
+async def test_reservation_external_cancellation_propagates(monkeypatch):
+    store = PostgresQuotaStore()
+    started = asyncio.Event()
+
+    async def slow_reserve(*args):
+        started.set()
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(store, "_reserve", slow_reserve)
+    task = asyncio.create_task(store.reserve("primary", 100))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

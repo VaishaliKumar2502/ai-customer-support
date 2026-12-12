@@ -22,6 +22,8 @@ class CaseResult:
     error_type: str | None = None
     reply: str | None = None
     evidence: tuple[dict[str, str], ...] = ()
+    error_reason: str | None = None
+    retry_after_seconds: float | None = None
 
 
 def evaluate_decision(case: dict, decision: Any, latency: float) -> CaseResult:
