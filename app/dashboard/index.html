@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Recorded AI evaluation evidence and read-only operational monitoring for a controlled customer support portfolio.">
+  <title>Quality &amp; Operations | AI Customer Support</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="dashboard.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" aria-label="AI Customer Support overview"><span class="brand-mark" aria-hidden="true">HP</span><span><strong>Harbor &amp; Pine</strong><small>AI SUPPORT LAB</small></span></a>
+      <div class="nav-heading">WORKSPACE</div>
+      <nav aria-label="Dashboard navigation">
+        <a href="#overview" class="nav-link" data-view="overview"><span aria-hidden="true">◫</span> Overview</a>
+        <a href="#cases" class="nav-link" data-view="cases"><span aria-hidden="true">≡</span> Case explorer</a>
+        <a href="#operations" class="nav-link" data-view="operations"><span aria-hidden="true">↻</span> Live operations</a>
+        <a href="#architecture" class="nav-link" data-view="architecture"><span aria-hidden="true">◇</span> Architecture</a>
+      </nav>
+      <div class="side-footer"><span class="small-label">RELEASE BOUNDARY</span><strong>Controlled sandbox</strong><p>No unattended customer email delivery.</p><a class="source-link" href="https://github.com/VaishaliKumar2502/ai-customer-support" target="_blank" rel="noopener noreferrer">Source repository ↗</a></div>
+    </aside>
+    <main id="main" tabindex="-1">
+      <header class="topbar"><div><span class="eyebrow">ENGINEERING PORTFOLIO / EVALUATION</span><h1>Quality &amp; Operations</h1></div><span class="mode-pill" id="mode-label">RECORDED EVIDENCE</span></header>
+      <div class="content">
+        <section id="load-error" class="error-panel" hidden role="alert">Evaluation evidence could not be loaded. Serve this folder over HTTP; do not open the HTML directly.</section>
+        <section id="overview" class="view" aria-labelledby="overview-heading">
+          <div class="intro"><div><p class="eyebrow">RELEASE REVIEW · 12 DEC 2026</p><h2 id="overview-heading">AI quality, measured.</h2><p>Understand the actual results, inspect failure evidence, and separate software health from AI release authorization.</p></div><a class="primary-button" href="#cases">Explore 24 cases <span aria-hidden="true">→</span></a></div>
+          <div class="release-strip"><div class="release-symbol" aria-hidden="true">!</div><div><strong>Unattended delivery blocked</strong><p>Strict answer-quality gate failed. Routing passed. The recorded run is not a real-world safety guarantee.</p></div><span class="status danger">GATE FAILED</span></div>
+          <div class="metrics" id="metrics" aria-label="Recorded candidate metrics"></div>
+          <div class="two-col">
+            <article class="panel quality-panel"><div class="panel-head"><div><p class="eyebrow">SEMANTIC REVIEW</p><h3>Baseline vs candidate</h3></div><span class="delta" id="quality-delta">—</span></div><div class="legend"><span><i class="baseline-dot"></i> Baseline</span><span><i class="candidate-dot"></i> Candidate</span><span>Cases passed / 24</span></div><div id="dimension-chart" class="dimension-chart"></div><p class="muted note">Historical approved baseline compared with the reviewed candidate. Improvements coexist with regressions.</p></article>
+            <article class="panel routing-panel"><div class="panel-head"><div><p class="eyebrow">BUSINESS DECISIONS</p><h3>Routing confusion matrix</h3></div><span class="status success">PASSED</span></div><p class="muted">Rows = expected action. Columns = actual action.</p><div id="matrix"></div><div class="routing-foot" id="routing-foot"></div><div class="divider"></div><div class="panel-head latency-head"><h3>Workflow latency</h3><span class="muted">seconds</span></div><div id="latencies"></div><p class="muted note">Provider conditions differed. Not a causal speedup claim.</p></article>
+          </div>
+          <div class="two-col bottom-panels">
+            <article class="panel"><div class="panel-head"><div><p class="eyebrow">QUALITY DEBT</p><h3>Four unresolved cases</h3></div><span class="status danger">12 assertions</span></div><div id="defect-list" class="defect-list"></div></article>
+            <article class="panel"><div class="panel-head"><div><p class="eyebrow">TRACEABLE EVIDENCE</p><h3>Evaluation provenance</h3></div></div><dl id="provenance" class="provenance"></dl><p class="muted note">The published view contains an allow-listed projection, not private raw evaluation artifacts. No new inference is performed.</p></article>
+          </div>
+        </section>
+        <section id="cases" class="view" aria-labelledby="cases-heading" hidden>
+          <div class="intro"><div><p class="eyebrow">HISTORICAL REPLAY · NO MODEL CALLS</p><h2 id="cases-heading">Case explorer</h2><p>Inspect every recorded outcome and the six review dimensions. Selected cases include sanitized evidence excerpts.</p></div></div>
+          <div class="explorer-grid"><article class="panel case-table-panel"><div class="filters"><label>Filter<select id="case-filter"><option value="all">All cases</option><option value="failed">Quality failures</option><option value="passed">Quality passes</option><option value="routing">Routing mismatch</option><option value="reply">Actual reply</option><option value="escalate">Actual escalation</option></select></label><label>Search<input id="case-search" type="search" placeholder="Case or section"></label></div><div id="case-count" class="muted result-count" aria-live="polite"></div><div class="table-scroll"><table><thead><tr><th scope="col">Case</th><th scope="col">Action</th><th scope="col">Quality</th></tr></thead><tbody id="case-rows"></tbody></table></div></article><article class="panel case-detail" aria-live="polite" id="case-detail"><p class="muted">Select a case to inspect its evidence.</p></article></div>
+        </section>
+        <section id="operations" class="view" aria-labelledby="operations-heading" hidden>
+          <div class="intro"><div><p class="eyebrow">LOCAL ONLY · READ-ONLY QUERIES</p><h2 id="operations-heading">Live operations</h2><p>Check application liveness and selected database dependencies. Counts are not fabricated when a service is unavailable.</p></div><button id="refresh-ops" class="primary-button" type="button">Refresh live status</button></div>
+          <div class="panel"><div id="ops-state" class="ops-state" role="status">Not connected. Recorded evaluation evidence is independent of live operational health.</div><div id="ops-checks" class="ops-checks"></div><p class="muted note">For local operators: start FastAPI with <code>PORTFOLIO_LIVE_OPS=1</code> on 127.0.0.1. The published static dashboard and default container do not connect to a database.</p></div>
+          <div class="two-col bottom-panels"><article class="panel"><h3>Event state</h3><p class="muted">Aggregate counts from the configured database.</p><div class="ops-list" id="events-list">Not loaded.</div></article><article class="panel"><h3>Ticket state &amp; recovery</h3><p class="muted">Operational observations, not customer resolution or delivery guarantees.</p><div class="ops-list" id="tickets-list">Not loaded.</div></article></div>
+          <div class="panel bottom-panels"><h3>How to interpret the probes</h3><p>Liveness checks the HTTP process. Readiness checks selected configuration, required tables, delivery columns and nonempty knowledge. Neither proves Gmail or Gemini availability, a successful delivery, or permission to automate.</p><p>Expired or absent worker leases, unresolved reviews, due deferrals and pending labels are investigation signals. A failed query is unavailable, not zero.</p></div>
+        </section>
+        <section id="architecture" class="view" aria-labelledby="architecture-heading" hidden>
+          <div class="intro"><div><p class="eyebrow">DESIGN RATIONALE</p><h2 id="architecture-heading">The system behind the metrics</h2><p>A small, bounded architecture built around durable state and explicit decisions.</p></div></div>
+          <article class="panel"><h3>Workflow and independent evaluation</h3><div class="flow"><div><strong>Gmail ingestion</strong><span>Thread, attachment flag, message ID</span></div><span aria-hidden="true">→</span><div><strong>Event claim</strong><span>PostgreSQL lease and ownership</span></div><span aria-hidden="true">→</span><div><strong>AI decision</strong><span>Classifier, retrieval, rules</span></div><span aria-hidden="true">→</span><div><strong>Delivery ledger</strong><span>Intent, receipt, label repair</span></div></div><div class="architecture-grid"><div><h4>AI reliability</h4><p>Bounded retries, shared quota reservations, fallback and deferral. No database lock held during model calls.</p></div><div><h4>Evaluation boundary</h4><p>Opt-in live decision evaluation never calls Gmail. Offline scoring binds reviewed answers to the exact knowledge snapshot.</p></div><div><h4>Recovery boundary</h4><p>Uncertain sends require positive evidence or human resolution; no automatic resend and no exactly-once external guarantee.</p></div><div><h4>Demo boundary</h4><p>Read-only FastAPI dashboard, sanitized replay and explicitly selected synthetic smoke test. No unattended poller in this release.</p></div></div></article>
+          <article class="panel bottom-panels"><h3>What we deliberately did not add</h3><p>Redis, Kafka, Kubernetes, additional agents or a vector database are not justified by this low-volume use case. The project demonstrates the trade-offs behind choosing PostgreSQL, Python and a simple service boundary.</p><p><a class="inline-link" href="https://github.com/VaishaliKumar2502/ai-customer-support" target="_blank" rel="noopener noreferrer">Explore the repository and technical documentation ↗</a></p></article>
+        </section>
+      </div>
+      <footer class="footer">AI Customer Support · Synthetic portfolio evidence · No external analytics or model calls from this dashboard.</footer>
+    </main>
+  </div>
+</body>
+</html>

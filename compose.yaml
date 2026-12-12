@@ -1,0 +1,21 @@
+# Safe default: credential-free replay only. No poller service or .env injection.
+services:
+  dashboard:
+    build: .
+    image: ai-customer-support:portfolio
+    ports:
+      - "127.0.0.1:8000:8080"
+    environment:
+      PORTFOLIO_LIVE_OPS: "0"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"

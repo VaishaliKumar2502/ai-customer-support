@@ -12,6 +12,7 @@ from app.pipeline import (
     handle_message,
 )
 from app.reconciliation import reconcile_deliveries_async
+from app.release_policy import require_autonomous_delivery
 
 logging.basicConfig(
     level=logging.INFO,
@@ -144,6 +145,7 @@ async def main() -> None:
 
 async def run_worker() -> None:
     """Handle SIGTERM gracefully on the macOS/Linux deployment target."""
+    require_autonomous_delivery()
     loop = asyncio.get_running_loop()
     task = asyncio.current_task()
     if task is None:

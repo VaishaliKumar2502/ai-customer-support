@@ -1,0 +1,17 @@
+# Allow-list only the files necessary for the demonstration image.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!app/
+!app/**
+**/__pycache__/
+**/*.pyc
+**/.env*
+**/credentials.json
+**/token.json
+**/service_account.json
+**/secrets.json
+**/*.pem
+**/*.key
+**/*.log

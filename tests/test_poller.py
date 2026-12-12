@@ -298,3 +298,11 @@ async def test_cancelled_discovery_drains_before_transport_close(mocked_poller):
     finally:
         release.set()
         await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_unattended_worker_is_blocked_for_controlled_release(monkeypatch):
+    main = AsyncMock()
+    monkeypatch.setattr(poller, "main", main)
+    with pytest.raises(RuntimeError, match="Unattended email delivery is disabled"):
+        await poller.run_worker()
+    main.assert_not_awaited()
