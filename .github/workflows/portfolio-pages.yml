@@ -1,0 +1,35 @@
+name: Publish sanitized portfolio dashboard
+
+# Explicit opt-in only; configure GitHub Pages to use GitHub Actions first.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: portfolio-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/configure-pages@v5
+      - name: Package only reviewed public assets
+        run: |
+          mkdir -p public-site
+          cp app/dashboard/index.html app/dashboard/styles.css app/dashboard/dashboard.js app/dashboard/evaluation.json public-site/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public-site
+      - id: deployment
+        uses: actions/deploy-pages@v4

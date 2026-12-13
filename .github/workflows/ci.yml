@@ -45,13 +45,13 @@ jobs:
         run: uv sync --locked --dev
 
       - name: Verify Python syntax
-        run: uv run --locked python -m compileall -q app tests evals
+        run: uv run --locked python -m compileall -q app tests evals scripts/export_portfolio_evidence.py
 
       - name: Lint Python code
-        run: uv run --locked ruff check app tests evals
+        run: uv run --locked ruff check app tests evals scripts/export_portfolio_evidence.py
 
       - name: Check Python formatting
-        run: uv run --locked ruff format --check app tests evals
+        run: uv run --locked ruff format --check app tests evals scripts/export_portfolio_evidence.py
 
       - name: Run offline automated tests
         run: |
@@ -169,3 +169,52 @@ jobs:
           path: integration-results.xml
           if-no-files-found: warn
           retention-days: 14
+
+  container-smoke:
+    name: Container and dashboard smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and start replay container
+        run: |
+          docker compose config --quiet
+          docker compose up -d --build --wait --wait-timeout 90
+      - name: Verify the credential-free API and dashboard
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error http://127.0.0.1:8000/health/live
+          curl --fail --silent --show-error http://127.0.0.1:8000/dashboard/ > /tmp/dashboard.html
+          grep -q 'Quality &amp; Operations' /tmp/dashboard.html
+          python3 - <<'PY'
+          import json
+          import urllib.error
+          import urllib.request
+
+          base = "http://127.0.0.1:8000"
+          def get(path):
+              with urllib.request.urlopen(base + path, timeout=5) as response:
+                  return json.load(response)
+          assert get("/portfolio/mode") == {
+              "mode": "replay", "autonomous_delivery_allowed": False
+          }
+          evidence = get("/dashboard/evaluation.json")
+          assert len(evidence["cases"]) == 24
+          assert evidence["candidate"]["strict_quality_gate"] == "failed"
+          for path in ("/health/ready", "/ops/summary"):
+              try:
+                  get(path)
+              except urllib.error.HTTPError as error:
+                  assert error.code == 503
+                  assert json.load(error)["status"] == "disabled"
+              else:
+                  raise AssertionError(f"Unexpected live access: {path}")
+          print("Replay API and safety checks passed")
+          PY
+      - name: Container logs and teardown
+        if: always()
+        run: |
+          docker compose logs --no-color
+          docker compose down

@@ -4,6 +4,7 @@ from time import monotonic
 
 from app.ai.quota_store import (
     PostgresQuotaStore,
+    QuotaStorageUnavailable,
 )
 from app.config import settings
 
@@ -64,9 +65,11 @@ class PostgresQuotaController:
 
         deadline = started + timeout_seconds
 
+        stage = "reservation"
         try:
             async with asyncio.timeout(timeout_seconds):
                 while True:
+                    stage = "reservation"
                     decision = await self.store.reserve(
                         model_id,
                         input_tokens,
@@ -119,12 +122,23 @@ class PostgresQuotaController:
                         delay,
                     )
 
+                    stage = "quota-wait"
                     await asyncio.sleep(max(0.01, delay))
 
+        except QuotaStorageUnavailable as error:
+            logger.warning(
+                "ai_quota_storage_unavailable model=%s reason=%s elapsed_seconds=%.3f",
+                model_id,
+                error.reason,
+                monotonic() - started,
+            )
+            raise
         except TimeoutError as error:
             logger.warning(
-                "ai_quota_admission_timeout model=%s",
+                "ai_quota_admission_timeout model=%s stage=%s elapsed_seconds=%.3f",
                 model_id,
+                stage,
+                monotonic() - started,
             )
 
             raise QuotaDeferred(

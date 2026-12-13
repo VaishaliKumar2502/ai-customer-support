@@ -18,6 +18,10 @@ class QuotaDecision:
 class QuotaStorageUnavailable(RuntimeError):
     """Persistent quota storage could not be accessed."""
 
+    def __init__(self, message: str, *, reason: str = "quota-storage-unavailable"):
+        self.reason = reason
+        super().__init__(message)
+
 
 class PostgresQuotaStore:
     """Shared PostgreSQL-backed quota reservations."""
@@ -60,7 +64,18 @@ class PostgresQuotaStore:
         model_id: str,
         input_tokens: int,
     ) -> QuotaDecision:
+        """Bound the complete reservation, including connect and commit."""
+        try:
+            async with asyncio.timeout(settings.ai_quota_db_timeout_seconds):
+                return await self._reserve(model_id, input_tokens)
+        except TimeoutError as error:
+            # Commit may have succeeded before the timeout. Never refund or
+            # retry this reservation here, and never call the provider.
+            raise QuotaStorageUnavailable(
+                "Quota reservation timed out", reason="quota-storage-timeout"
+            ) from error
 
+    async def _reserve(self, model_id: str, input_tokens: int) -> QuotaDecision:
         try:
             async with (
                 await psycopg.AsyncConnection.connect(
