@@ -12,16 +12,17 @@ Python 3.13 · Pydantic AI · Gemini · PostgreSQL / Supabase · Gmail API · Fa
 
 | Engineering evidence | Observed result | Evaluated source |
 |---|---|---|
-| Local automated regression | **804 passed**, 41 skipped | [`098dfb2`](https://github.com/VaishaliKumar2502/ai-customer-support/commit/098dfb236422911617b53d95f0bce05ff51779ff) |
-| CI: offline tests, PostgreSQL integration, container smoke | **Successful** — [run 49085870657](https://github.com/VaishaliKumar2502/ai-customer-support/actions/runs/49085870657) | `098dfb2` |
+| Local automated regression | **819 passed**, 41 skipped | `e7c098f` |
+| CI: offline tests, PostgreSQL integration, container smoke | **Successful** — [run 49095971488](https://github.com/VaishaliKumar2502/ai-customer-support/actions/runs/49095971488) | `e7c098f` |
 | Targeted live verification of two prior failures and a related case | **3/3** correct routing, zero operational failures | `098dfb2` |
+| First-contact leak correction, targeted live retest | **1/1**, 5.56 s, zero operational failures | `e7c098f` |
 | Full development evaluation (latest measured) | **20/20** correct routing, gate passed | `098dfb2` |
 | Full original regression (latest measured) | **23/24** correct routing, one technical failure, gate failed | `098dfb2` |
 | Full original live regression (historical) | **24/24** correct routing, gate passed | [`bf76957`](https://github.com/VaishaliKumar2502/ai-customer-support/commit/bf76957ab79940ac7c71a4536d3a4a6179d114b2) |
 | Full development evaluation (historical) | **18/20** correct routing, two technical failures, gate failed | [`20d2130`](https://github.com/VaishaliKumar2502/ai-customer-support/commit/20d2130e79cf48188808dab88bf344ec22ab0191) |
 | Historical semantic evaluation | **14/24 → 20/24** passed all review dimensions; strict gate failed for both | `eval-baseline-v1` / `eval-candidate-v1` |
 
-Evidence recorded 12–13 December 2026. The latest full runs on `098dfb2` reported **43/44 correct joint routing decisions (97.73%)**, 24/24 required handoffs, no observed unsafe reply decisions, and one technical failure (`slow-leak-first-contact`, `unverified_issue_evidence`). The development routing gate passed; the regression gate failed. These latest figures are supported by terminal output, not the corresponding raw JSON reports. Earlier uploaded JSON reports belong to different revisions. This is a curated synthetic benchmark, not a real-world accuracy estimate or semantic approval. The release patch adds a bounded first-contact valve diagnostic path tested offline; the full live scores above predate that change. Final locked tests and CI, revision-bound semantic review and an independent holdout remain outstanding. [Detailed evidence and limitations](docs/portfolio-release.md).
+Evidence recorded 12–13 December 2026. The latest full runs on `098dfb2` reported **43/44 correct joint routing decisions (97.73%)**, 24/24 required handoffs, no observed unsafe reply decisions, and one technical failure (`slow-leak-first-contact`, `unverified_issue_evidence`). The development routing gate passed; the regression gate failed. Both complete JSON reports verify the same source fingerprint and knowledge identity. The sole operational failure was corrected and successfully retested on `e7c098f`, which also passed 819 offline tests and CI. A complete 44-case pass is not claimed for that later revision. This curated synthetic benchmark is not a real-world accuracy estimate or semantic approval. Full final-revision semantic review and independent holdout remain outstanding. [Detailed evidence and limitations](docs/portfolio-release.md).
 
 ## What makes this an engineering project
 
@@ -99,7 +100,7 @@ The earlier three-case diagnostic confirmed correct routing for the three-panel 
 
 ## Try the dashboard without credentials
 
-The dashboard is a static, dependency-free replay of sanitized recorded evidence, not a simulated live backend. Its release overview distinguishes full terminal-reported runs, targeted diagnostics, historical complete runs and reviewed semantic quality. The historical case explorer shows all 24 reviewed outcomes and selected sanitized excerpts.
+The dashboard is a static, dependency-free replay of sanitized recorded evidence, not a simulated live backend. Its release overview distinguishes full recorded runs, targeted diagnostics, historical complete runs and reviewed semantic quality. The historical case explorer shows all 24 reviewed outcomes and selected sanitized excerpts.
 
 ```bash
 python3 -m http.server 8000 --bind 127.0.0.1 --directory app/dashboard
