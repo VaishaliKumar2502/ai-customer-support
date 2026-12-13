@@ -103,19 +103,55 @@ def explicit_valve_completion(text: str) -> bool:
 _PANEL_LIMITS = {"HP-S3": 6, "HP-S5": 9, "HP-C4": 7, "HP-C9": 9}
 
 
-def explicit_parts(text: str, parts: list[str]) -> bool:
+def canonical_panel_parts(text: str) -> set[str] | None:
+    """Build canonical IDs from a single model and explicit panel numbers.
+
+    No inferred ranges or guessed identifiers. This checks representation, not
+    whether every referenced panel is actually damaged.
+    """
     models = set(re.findall(r"\bHP-(?:S3|S5|C4|C9)\b", text.upper()))
     if len(models) != 1:
-        return False
+        return None
     model = next(iter(models))
-    numbers = {int(n) for n in re.findall(rf"\b{model}-(\d{{2}})\b", text.upper())}
-    for group in re.findall(r"\bpanels?\s+(\d+(?:\s*(?:,|and)\s*\d+)*)", text, re.I):
-        numbers.update(int(n) for n in re.findall(r"\d+", group))
-    return (
-        bool(numbers)
-        and all(1 <= n <= _PANEL_LIMITS[model] for n in numbers)
-        and set(parts) == {f"{model}-{n:02d}" for n in numbers}
-    )
+    numbers = {
+        int(n) for n in re.findall(rf"\b{model}-(\d{{1,2}})(?![\w-])", text.upper())
+    }
+    for match in re.finditer(
+        r"\bpanels?\s+(\d+(?:\s*(?:,\s*(?:and\s+)?|and\s+)\d+)*)", text, re.I
+    ):
+        if re.match(r"\s*(?:[-–/]|to\b|through\b)\s*\d", text[match.end() :], re.I):
+            return None
+        numbers.update(int(n) for n in re.findall(r"\d+", match.group(1)))
+    if not numbers or any(not 1 <= n <= _PANEL_LIMITS[model] for n in numbers):
+        return None
+    return {f"{model}-{n:02d}" for n in numbers}
+
+
+def explicit_parts(text: str, parts: list[str]) -> bool:
+    expected = canonical_panel_parts(text)
+    return expected is not None and set(parts) == expected
+
+
+def normalize_panel_aliases(
+    parts: list[str], source: str, text: str
+) -> list[str] | None:
+    """Normalize only a complete, equivalent list backed by both sources.
+
+    Unknown, wrong-model, missing or additional identifiers stay invalid.
+    """
+    expected = canonical_panel_parts(source)
+    if not expected or expected != canonical_panel_parts(text):
+        return None
+    model = next(iter(expected)).rsplit("-", 1)[0]
+    normalized = []
+    for value in parts:
+        match = re.fullmatch(rf"(?:{model}-)?(\d{{1,2}})", value.strip(), re.I)
+        if match is None:
+            return None
+        normalized.append(f"{model}-{int(match.group(1)):02d}")
+    if len(normalized) != len(set(normalized)) or set(normalized) != expected:
+        return None
+    return normalized
 
 
 _WEIGHT = re.compile(

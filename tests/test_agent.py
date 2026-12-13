@@ -545,3 +545,117 @@ async def test_pressure_cases_through_actual_decision_boundary(
     if name == "gen-normal-pressure-loss":
         assert "1.5 PSI" in result.reply and "1 to 2 PSI" in result.reply
     run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name,expected,proposal",
+    [
+        ("gen-three-panels", "escalate", "full-replacement"),
+        ("gen-history-support-number", "reply", None),
+        ("panel-cracked-with-details", "escalate", "ship-panels"),
+        ("pump-missing-with-order", "escalate", "ship-part"),
+        ("missing-hardware-with-order", "escalate", "ship-hardware-kit"),
+    ],
+)
+async def test_verified_issues_through_actual_decision_boundary(
+    monkeypatch, name, expected, proposal
+):
+    import app.ai.decide as decision_module
+    from app.ai.schemas import Classification
+    from evals.dataset_io import load_dataset
+
+    cases = [
+        *load_dataset().cases,
+        *load_dataset(Path("evals/datasets/generalization-v1.json")).cases,
+    ]
+    case = next(c for c in cases if c["name"] == name)
+    context = board_context()
+    path = Path(__file__).resolve().parents[1] / "knowledge_base" / "shelving.md"
+    context.sections["shelving"] = "\n\n".join(
+        f"## {block.partition(chr(10))[0].strip()}\n{block.partition(chr(10))[2].strip()}"
+        for block in path.read_text(encoding="utf-8").split("\n## ")[1:]
+    )
+    monkeypatch.setattr(agent, "read_policy_snapshot", Mock(return_value=context))
+    monkeypatch.setattr(
+        decision_module,
+        "classify",
+        AsyncMock(
+            return_value=Classification(
+                section=case["section"],
+                language="English",
+                needs_human=False,
+                reason="Supported",
+                acknowledgement="unused",
+            )
+        ),
+    )
+    run = AsyncMock(side_effect=AssertionError("Unexpected model call"))
+    monkeypatch.setattr(agent, "run_agent", run)
+    result = await decision_module.decide(
+        case["email"], case.get("has_attachments", False)
+    )
+    assert result.action == expected and result.proposed_action == proposal
+    if name == "gen-history-support-number":
+        assert "order number" in result.reply and "board size" in result.reply
+        assert "123-1234567-1234567" not in result.reply
+    run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_part_aliases_normalized_even_when_adapter_bypasses_validator(
+    monkeypatch, policy
+):
+    # Different wording from the controlled parser: the original planner still
+    # runs and every original evidence/contract check must still pass.
+    text = "My HP-S5 has damaged panels 4, 5 and 6. Order 123-1234567-1234567."
+    result = plan()
+    result.intent = "product_issue"
+    result.issue = Issue(
+        product="shelving", problem="damaged-panels", part_numbers=["4", "5", "6"]
+    )
+    result.issue_evidence = [
+        IssueEvidence(field="problem", evidence_ids=["C1"]),
+        IssueEvidence(field="part_numbers", evidence_ids=["C1"]),
+    ]
+    run = AsyncMock(return_value=result)
+    monkeypatch.setattr(agent, "run_agent", run)
+    out = await agent.write_reply(text, "shelving", language="English")
+    assert out.action == "escalate" and out.approved_step == "full-replacement"
+    assert out.issue.part_numbers == ["HP-S5-04", "HP-S5-05", "HP-S5-06"]
+    assert run.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "attachments,needs_human,code",
+    [(True, False, "attachment"), (False, True, "classifier_escalation")],
+)
+async def test_explicit_issue_cannot_bypass_mandatory_handoff(
+    monkeypatch, attachments, needs_human, code
+):
+    import app.ai.decide as decision_module
+    from app.ai.schemas import Classification
+
+    monkeypatch.setattr(
+        decision_module,
+        "classify",
+        AsyncMock(
+            return_value=Classification(
+                section="shelving",
+                language="English",
+                needs_human=needs_human,
+                reason="Mandatory human review",
+                acknowledgement="unused",
+            )
+        ),
+    )
+    blocked = AsyncMock(side_effect=AssertionError("Support route must not run"))
+    monkeypatch.setattr(decision_module, "write_reply", blocked)
+    result = await decision_module.decide(
+        "Three panels 4, 5 and 6 on my HP-S5 arrived cracked. Order 123-1234567-1234567.",
+        attachments,
+    )
+    assert result.action == "escalate" and result.reason_code == code
+    assert result.proposed_action is None
+    blocked.assert_not_awaited()

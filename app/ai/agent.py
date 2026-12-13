@@ -18,6 +18,7 @@ from app.ai.answer_plan import (
     build_contract,
     composition_violation,
     customer_text,
+    normalize_plan,
     plan_violation,
     recover_order,
 )
@@ -41,6 +42,7 @@ from app.ai.validation_failure import (
     IsolatedOutputValidationFailure,
     ValidationAttempts,
 )
+from app.ai.verified_issues import verified_issue_outcome
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -63,6 +65,12 @@ unknowns separately. Extract an Issue only for a reported supported product prob
 Select exact customer evidence IDs for the problem and each non-default delivery age,
 completed diagnostic check or part number. Use only explicit facts. If uncertain,
 leave optional fields unknown or escalate. Copy order identifiers exactly.
+For an unresolved reported product problem in an earlier customer message, a
+latest follow-up asking for next steps or missing details is still a product_issue.
+Return an Issue and its evidence for product_issue; for information use issue=null
+and empty issue_evidence. Support examples are not customer facts. Panel numbers
+are the customer-stated model code followed by a two-digit panel number; use the
+complete distinct list and never treat a panel count as a panel identifier.
 A diagnostic is completed only when the customer confirms it. Never infer completion
 from instructions or hypothetical language. Do not invent quantities or part IDs.
 
@@ -200,6 +208,7 @@ async def get_section(
 
 @support_agent.output_validator
 def check_plan(ctx: RunContext[PlanningContext], output: AnswerPlan) -> AnswerPlan:
+    output = normalize_plan(output, ctx.deps.thread)
     if code := plan_violation(
         output,
         thread=ctx.deps.thread,
@@ -294,6 +303,11 @@ async def write_reply(thread: str, section: str, *, language: str = "") -> Agent
             reason_code=pressure.reason_code,
         )
 
+    # Explicit, single-issue claims use canonical customer facts, rather than
+    # asking the planner to reproduce part IDs or redundant intent labels.
+    if outcome := verified_issue_outcome(thread, section, policy.exposed, language):
+        return outcome
+
     context = PlanningContext(thread, section, policy)
     # Preserve the previous total support-side SDK request ceiling. Actual provider
     # attempts (including fallback/retry) remain governed by the quota capability.
@@ -327,6 +341,7 @@ async def write_reply(thread: str, section: str, *, language: str = "") -> Agent
     if plan.action == "escalate":
         return handoff(f"planner_{plan.reason}")
     # Check again outside the model validator, including if an adapter bypasses it.
+    plan = normalize_plan(plan, thread)
     if code := plan_violation(
         plan, thread=thread, section=section, exposed=policy.exposed
     ):

@@ -12,6 +12,7 @@ from app.ai.customer_evidence import (
     explicit_orders,
     explicit_parts,
     explicit_valve_completion,
+    normalize_panel_aliases,
 )
 from app.ai.policy_records import policy_records
 from app.ai.rules import CUSTOMER_STEPS, resolve_issue
@@ -121,6 +122,44 @@ def recover_order(issue: Issue, text: str) -> None:
     matches = explicit_orders(text)
     if issue.order_number is None and len(matches) == 1:
         issue.order_number = next(iter(matches))
+
+
+def normalize_plan(plan: AnswerPlan, thread: str) -> AnswerPlan:
+    """Repair representation only; never fill an unsupported business fact.
+
+    A numeric part alias is accepted only if the complete canonical set can be
+    independently reconstructed from referenced customer records and the thread.
+    All original validation checks still run on the normalized plan.
+    """
+    if (
+        plan.action != "continue"
+        or plan.issue is None
+        or plan.issue.problem != "damaged-panels"
+        or not plan.issue.part_numbers
+    ):
+        return plan
+    records = customer_records(thread)
+    refs = [
+        item.evidence_ids
+        for item in plan.issue_evidence
+        if item.field == "part_numbers"
+    ]
+    if (
+        len(refs) != 1
+        or not refs[0]
+        or len(refs[0]) != len(set(refs[0]))
+        or not set(refs[0]) <= records.keys()
+    ):
+        return plan
+    source = "\n".join(records[key] for key in refs[0])
+    aliases = normalize_panel_aliases(
+        plan.issue.part_numbers, source, customer_text(thread)
+    )
+    if aliases is None or aliases == plan.issue.part_numbers:
+        return plan
+    return plan.model_copy(
+        update={"issue": plan.issue.model_copy(update={"part_numbers": aliases})}
+    )
 
 
 def plan_violation(
