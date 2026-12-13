@@ -35,6 +35,10 @@ class AIServiceUnavailable(RuntimeError):
     """Raised when AI processing cannot safely complete."""
 
 
+class ModelOutputUnavailable(AIServiceUnavailable):
+    """SDK reported unexpected output; not necessarily an isolated validation failure."""
+
+
 # Temporary errors are retried.
 RETRY_ERRORS = TRANSIENT_MODEL_ERRORS
 
@@ -354,4 +358,8 @@ async def run_agent(
             perf_counter() - started,
         )
 
+        if isinstance(error, UnexpectedModelBehavior):
+            raise ModelOutputUnavailable(
+                f"{operation}: {type(error).__name__}"
+            ) from error
         raise AIServiceUnavailable(f"{operation}: {type(error).__name__}") from error

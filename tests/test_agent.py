@@ -12,8 +12,9 @@ import app.ai.agent as agent
 from app.ai.answer_plan import AnswerPlan, ComposedReply, IssueEvidence, build_contract
 from app.ai.evidence import capture_evidence
 from app.ai.policy_records import catalog
-from app.ai.resilience import AIServiceUnavailable
+from app.ai.resilience import AIServiceUnavailable, ModelOutputUnavailable
 from app.ai.schemas import Issue
+from app.ai.validation_failure import IsolatedOutputValidationFailure
 
 POLICY = {
     "brand-and-tone": "Be concise.",
@@ -28,7 +29,6 @@ def plan():
         action="continue",
         intent="information",
         reason="supported",
-        known_facts=[],
         missing_facts=[],
         requirements=[
             {"instruction": "Explain orientation", "policy_id": "shelving:1"}
@@ -216,7 +216,7 @@ async def test_python_business_handoff_precedes_generation(monkeypatch, policy):
     result.intent = "product_issue"
     result.requirements[0].instruction = "Follow the missing hardware policy"
     result.issue = Issue(product="shelving", problem="missing-hardware")
-    result.issue_evidence = [IssueEvidence(field="problem", quote="Missing screws")]
+    result.issue_evidence = [IssueEvidence(field="problem", evidence_ids=["C1"])]
     run = AsyncMock(return_value=result)
     monkeypatch.setattr(agent, "run_agent", run)
     outcome = await agent.write_reply(
@@ -253,9 +253,10 @@ async def test_invalid_plan_cannot_reach_writer(monkeypatch, policy):
     result.requirements[0].policy_id = "Invented"
     run = AsyncMock(return_value=result)
     monkeypatch.setattr(agent, "run_agent", run)
-    outcome = await agent.write_reply("Question", "shelving")
-    assert outcome.action == "escalate"
-    assert outcome.reason_code == "unverified_policy_requirement"
+    with pytest.raises(
+        IsolatedOutputValidationFailure, match="unverified_policy_requirement"
+    ):
+        await agent.write_reply("Question", "shelving")
     assert run.await_count == 1
 
 
@@ -264,9 +265,10 @@ async def test_invalid_composition_is_not_approved(monkeypatch, policy):
     result = draft()
     result.answer_blocks = []
     monkeypatch.setattr(agent, "run_agent", AsyncMock(side_effect=[plan(), result]))
-    outcome = await agent.write_reply("Question", "shelving")
-    assert outcome.action == "escalate"
-    assert outcome.reason_code == "requirement_coverage_mismatch"
+    with pytest.raises(
+        IsolatedOutputValidationFailure, match="requirement_coverage_mismatch"
+    ):
+        await agent.write_reply("Question", "shelving")
 
 
 @pytest.mark.asyncio
@@ -306,7 +308,7 @@ async def test_controlled_valve_requires_no_writer(monkeypatch):
     result.intent = "product_issue"
     result.requirements[0].policy_id = "paddle-boards:5"
     result.issue = Issue(product="paddle-board", problem="slow-leak")
-    result.issue_evidence = [IssueEvidence(field="problem", quote="Losing air")]
+    result.issue_evidence = [IssueEvidence(field="problem", evidence_ids=["C1"])]
     run = AsyncMock(return_value=result)
     monkeypatch.setattr(agent, "run_agent", run)
     outcome = await agent.write_reply("Losing air", "paddle-boards", language="English")
@@ -389,3 +391,69 @@ def test_writer_commitment_text_not_repaired():
         agent.check_reply(SimpleNamespace(deps=build_contract(plan(), POLICY)), result)
         is result
     )
+
+
+def test_second_local_plan_rejection_is_typed():
+    result = plan()
+    result.requirements[0].policy_id = "Invented"
+    ctx = SimpleNamespace(
+        deps=agent.PlanningContext(
+            "Question", "shelving", agent.PolicyContext(POLICY, POLICY.copy())
+        )
+    )
+    with pytest.raises(ModelRetry):
+        agent.check_plan(ctx, result)
+    with pytest.raises(ModelRetry):
+        agent.check_plan(ctx, result)
+    assert ctx.deps.validation.exhausted_code() == "unverified_policy_requirement"
+
+
+def test_second_local_composer_rejection_is_typed():
+    result = draft()
+    result.answer_blocks = []
+    ctx = SimpleNamespace(deps=build_contract(plan(), POLICY))
+    with pytest.raises(ModelRetry):
+        agent.check_reply(ctx, result)
+    with pytest.raises(ModelRetry):
+        agent.check_reply(ctx, result)
+    assert ctx.deps.validation.exhausted_code() == "requirement_coverage_mismatch"
+
+
+def test_internal_disclosure_is_not_diagnostic_continuation():
+    result = draft()
+    result.answer_blocks[0].text = "I am an AI assistant."
+    ctx = SimpleNamespace(deps=build_contract(plan(), POLICY))
+    with pytest.raises(ModelRetry):
+        agent.check_reply(ctx, result)
+    result.answer_blocks = []
+    with pytest.raises(ModelRetry):
+        agent.check_reply(ctx, result)
+
+
+@pytest.mark.asyncio
+async def test_only_observed_exhaustion_is_typed_at_agent_boundary(monkeypatch, policy):
+    async def invalid_output(*args, **kwargs):
+        deps = kwargs["deps"]
+        result = plan()
+        result.requirements[0].policy_id = "Invented"
+        for _ in range(2):
+            with pytest.raises(ModelRetry):
+                agent.check_plan(SimpleNamespace(deps=deps), result)
+        raise ModelOutputUnavailable("SDK exhausted output retries")
+
+    monkeypatch.setattr(agent, "run_agent", invalid_output)
+    with pytest.raises(
+        IsolatedOutputValidationFailure, match="unverified_policy_requirement"
+    ):
+        await agent.write_reply("Question", "shelving")
+
+
+@pytest.mark.asyncio
+async def test_unclassified_sdk_failure_remains_terminal(monkeypatch, policy):
+    monkeypatch.setattr(
+        agent,
+        "run_agent",
+        AsyncMock(side_effect=ModelOutputUnavailable("Unknown SDK failure")),
+    )
+    with pytest.raises(ModelOutputUnavailable):
+        await agent.write_reply("Question", "shelving")

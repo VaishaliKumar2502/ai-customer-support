@@ -1,15 +1,23 @@
 """Pure answer contracts: structural checks, not a semantic truth verifier."""
 
-import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.ai.customer_evidence import (
+    customer_records,
+    customer_text,
+    explicit_age,
+    explicit_orders,
+    explicit_parts,
+    explicit_valve_completion,
+)
 from app.ai.policy_records import policy_records
 from app.ai.rules import CUSTOMER_STEPS, resolve_issue
 from app.ai.schemas import AgentReply, Issue
 from app.ai.security import SIGN_OFF, reply_violation
+from app.ai.validation_failure import ValidationAttempts
 
 GLOBAL_SECTIONS = ("brand-and-tone", "escalation-rules")
 POLICY_SECTIONS = (
@@ -20,30 +28,6 @@ POLICY_SECTIONS = (
     "shipping",
     "other",
 )
-
-# These describe the existing formatted thread, not authenticated identities.
-_ROLE = re.compile(
-    r"^(Customer|Harbor & Pine support) \([^\r\n]*\):[ \t]*\n", re.MULTILINE
-)
-_ORDER = re.compile(
-    r"\border(?:\s+(?:number|id))?\s*[:#]?\s*(\d{3}-\d{7}-\d{7})\b", re.IGNORECASE
-)
-
-
-def customer_text(thread: str) -> str:
-    """Do not recover customer facts from a prior support message."""
-    matches = list(_ROLE.finditer(thread))
-    if not matches:
-        return thread
-    return "\n\n".join(
-        thread[
-            match.end() : matches[i + 1].start()
-            if i + 1 < len(matches)
-            else len(thread)
-        ]
-        for i, match in enumerate(matches)
-        if match.group(1) == "Customer"
-    )
 
 
 class PolicyRequirement(BaseModel):
@@ -57,8 +41,8 @@ class PolicyRequirement(BaseModel):
 
 class IssueEvidence(BaseModel):
     field: Literal["problem", "days_since_delivery", "valve_checked", "part_numbers"]
-    quote: str = Field(
-        description="Verbatim customer text supporting the extracted field"
+    evidence_ids: list[str] = Field(
+        description="Application-assigned customer message IDs supporting this field"
     )
 
 
@@ -68,9 +52,6 @@ class AnswerPlan(BaseModel):
     reason: Literal[
         "supported", "policy_escalation", "insufficient_knowledge", "uncertain"
     ]
-    known_facts: list[str] = Field(
-        description="Verbatim excerpts of explicitly supplied customer facts"
-    )
     missing_facts: list[str] = Field(
         description="Decision-critical unknown facts; never guess their values"
     )
@@ -123,15 +104,14 @@ class SupportOutcome(AgentReply):
 class ReplyContract:
     step: str
     requirements: tuple[dict, ...]
-
-
-def _contained(quote: str, source: str) -> bool:
-    return bool(quote.strip()) and quote.strip() in source
+    validation: ValidationAttempts = field(
+        default_factory=ValidationAttempts, compare=False
+    )
 
 
 def recover_order(issue: Issue, text: str) -> None:
     """Recover only an unambiguous, explicitly labelled Amazon order number."""
-    matches = set(_ORDER.findall(text))
+    matches = explicit_orders(text)
     if issue.order_number is None and len(matches) == 1:
         issue.order_number = next(iter(matches))
 
@@ -147,8 +127,6 @@ def plan_violation(
     if not {*GLOBAL_SECTIONS, section} <= exposed.keys():
         return "required_policy_missing"
     text = customer_text(thread)
-    if any(not _contained(fact, text) for fact in plan.known_facts):
-        return "unverified_customer_fact"
     records = policy_records(exposed)
     if not plan.requirements or any(
         not item.instruction.strip() or item.policy_id not in records
@@ -170,9 +148,7 @@ def plan_violation(
         issue.product
     ] != section:
         return "issue_section_mismatch"
-    if issue.order_number is not None and not re.search(
-        rf"(?<![\w-]){re.escape(issue.order_number)}(?![\w-])", text
-    ):
+    if issue.order_number is not None and explicit_orders(text) != {issue.order_number}:
         return "unverified_order_number"
     required = {"problem"}
     if issue.days_since_delivery is not None:
@@ -181,10 +157,36 @@ def plan_violation(
         required.add("valve_checked")
     if issue.part_numbers:
         required.add("part_numbers")
-    if not required <= {item.field for item in plan.issue_evidence} or any(
-        not _contained(item.quote, text) for item in plan.issue_evidence
+    records = customer_records(thread)
+    refs = {item.field: item.evidence_ids for item in plan.issue_evidence}
+    if (
+        len(refs) != len(plan.issue_evidence)
+        or not required <= refs.keys()
+        or any(
+            not ids or len(ids) != len(set(ids)) or not set(ids) <= records.keys()
+            for ids in refs.values()
+        )
     ):
         return "unverified_issue_evidence"
+
+    def source(field: str) -> str:
+        return "\n".join(records[key] for key in refs.get(field, []))
+
+    if issue.days_since_delivery is not None and not (
+        explicit_age(source("days_since_delivery"), issue.days_since_delivery)
+        and explicit_age(text, issue.days_since_delivery)
+    ):
+        return "unverified_delivery_age"
+    if issue.valve_checked and not (
+        explicit_valve_completion(source("valve_checked"))
+        and explicit_valve_completion(text)
+    ):
+        return "unverified_valve_completion"
+    if issue.part_numbers and not (
+        explicit_parts(source("part_numbers"), issue.part_numbers)
+        and explicit_parts(text, issue.part_numbers)
+    ):
+        return "unverified_part_numbers"
     return None
 
 
@@ -218,6 +220,17 @@ def build_contract(plan: AnswerPlan, exposed: dict[str, str]) -> ReplyContract:
             requirements.append(
                 {
                     "instruction": "Ask for the missing order number for the applicable follow-up."
+                }
+            )
+        if (
+            plan.issue
+            and plan.issue.problem == "slow-leak"
+            and plan.issue.valve_checked
+            and plan.issue.days_since_delivery is None
+        ):
+            requirements.append(
+                {
+                    "instruction": "Ask how many days ago the board arrived; do not invent the delivery age."
                 }
             )
     elif step == "valve-check":

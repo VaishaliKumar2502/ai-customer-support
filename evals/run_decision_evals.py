@@ -21,6 +21,7 @@ from evals.decision_metrics import (
     CaseResult,
     evaluate_decision,
     failed_case,
+    isolated_validation_failure,
     quality_gate,
     summarize,
     validate_cases,
@@ -40,6 +41,7 @@ async def evaluate_cases(
     deferral_errors: tuple[type[Exception], ...],
     pause_seconds: float = 0.0,
     include_evidence: bool = False,
+    continue_on_validation_failure: bool = False,
 ) -> AsyncIterator[CaseResult]:
     """Evaluate sequentially; stop on operational failures, not quality misses."""
     for index, case in enumerate(cases):
@@ -84,7 +86,15 @@ async def evaluate_cases(
                 case, "error", perf_counter() - started, type(error).__name__
             )
         yield row
-        if row.status != "ok":
+        if (
+            continue_on_validation_failure
+            and row.expected_action == "escalate"
+            and row.actual_action == "reply"
+        ):
+            break
+        if row.status != "ok" and not (
+            continue_on_validation_failure and isolated_validation_failure(row)
+        ):
             break
 
 
@@ -201,6 +211,11 @@ async def run(
         or any(case != by_name.get(case["name"]) for case in cases)
     ):
         raise ValueError("Selection does not match the declared dataset")
+    if (
+        getattr(args, "continue_on_validation_failure", False)
+        and not args.include_evidence
+    ):
+        raise ValueError("Diagnostic continuation requires evidence mode")
     if not args.live or args.output is None:
         raise ValueError("Live evaluation requires explicit authorization and output")
 
@@ -242,6 +257,9 @@ async def run(
         "verification_error": None,
         "selected_cases": [case["name"] for case in cases],
         "configuration": {
+            "continue_on_validation_failure": getattr(
+                args, "continue_on_validation_failure", False
+            ),
             "classifier_model": settings.classifier_model,
             "agent_model": settings.agent_model,
             "classifier_fallback_model": settings.classifier_fallback_model,
@@ -319,6 +337,9 @@ async def run(
             (QuotaDeferred, QuotaStorageUnavailable),
             args.pause_seconds,
             include_evidence=args.include_evidence,
+            continue_on_validation_failure=getattr(
+                args, "continue_on_validation_failure", False
+            ),
         ):
             rows.append(row)
             checkpoint()
@@ -329,17 +350,22 @@ async def run(
                 raise KnowledgeVerificationError(
                     "Retrieved knowledge differs from snapshot"
                 )
-            if expected_sections is not None and row.status == "ok":
+            if expected_sections is not None and (
+                row.status == "ok" or isolated_validation_failure(row)
+            ):
                 await verify_live_knowledge(
                     expected_sections, load_live_sections, (OperationalError,)
                 )
                 report["verified_case_names"].append(row.name)
                 checkpoint()
+            if source_fingerprint() != report["source_fingerprint"]:
+                raise KnowledgeVerificationError("Evaluation source changed during run")
             print(
                 f"{row.name}: {row.status} "
                 f"section={row.actual_section} action={row.actual_action} "
                 f"error={row.error_type} reason={row.error_reason} "
                 f"decision_code={row.reason_code} "
+                f"failure_kind={row.failure_kind} validation_code={row.validation_code} "
                 f"retry_after={row.retry_after_seconds}",
                 flush=True,
             )
@@ -395,6 +421,11 @@ def main() -> int:
         type=Path,
         help="Reuse a verified prefix from a compatible report",
     )
+    parser.add_argument(
+        "--continue-on-validation-failure",
+        action="store_true",
+        help="Diagnostic only: continue after explicitly identified isolated application output validation failures",
+    )
     parser.add_argument("--pause-seconds", type=float, default=0.0)
     parser.add_argument("--source-revision", help="Source commit or build identifier")
     parser.add_argument(
@@ -435,6 +466,8 @@ def main() -> int:
         or args.knowledge_snapshot is None
     ):
         parser.error("Evidence mode requires replies, both revisions and a snapshot")
+    if args.continue_on_validation_failure and not args.include_evidence:
+        parser.error("Diagnostic continuation requires evidence mode")
     if args.resume_from is not None and (not args.all or not args.include_evidence):
         parser.error("Resume requires --all and --include-evidence")
     if not math.isfinite(args.pause_seconds) or args.pause_seconds < 0:

@@ -26,7 +26,6 @@ def info_plan():
         action="continue",
         intent="information",
         reason="supported",
-        known_facts=[],
         missing_facts=[],
         requirements=[
             {"instruction": "Explain orientation", "policy_id": "shelving:1"}
@@ -39,7 +38,6 @@ def issue_plan(*, order_number=None):
         action="continue",
         intent="product_issue",
         reason="supported",
-        known_facts=["Missing screws"],
         missing_facts=["Order number"],
         requirements=[
             {
@@ -50,7 +48,7 @@ def issue_plan(*, order_number=None):
         issue=Issue(
             product="shelving", problem="missing-hardware", order_number=order_number
         ),
-        issue_evidence=[{"field": "problem", "quote": "Missing screws"}],
+        issue_evidence=[{"field": "problem", "evidence_ids": ["C1"]}],
     )
 
 
@@ -104,10 +102,9 @@ def test_empty_requirements_rejected():
     assert check(plan) == "unverified_policy_requirement"
 
 
-def test_invented_customer_fact_rejected():
-    plan = info_plan()
-    plan.known_facts = ["I weigh 75 kg"]
-    assert check(plan) == "unverified_customer_fact"
+def test_no_redundant_customer_fact_inventory():
+    assert "known_facts" not in AnswerPlan.model_fields
+    assert check(info_plan(), "I weigh 75 kg") is None
 
 
 def test_information_cannot_silently_become_product_fault():
@@ -156,7 +153,7 @@ def test_human_only_business_action_cannot_be_composed():
 
 def test_issue_evidence_must_be_customer_text():
     plan = issue_plan()
-    plan.issue_evidence[0].quote = "Missing hardware not reported"
+    plan.issue_evidence[0].evidence_ids = ["C999"]
     assert check(plan, "Missing screws") == "unverified_issue_evidence"
 
 
@@ -220,6 +217,7 @@ def test_support_message_not_customer_evidence():
 def test_customer_history_retained():
     thread = "Subject: Test\n\nCustomer (Test <test@example.com>):\nOrder 112-4839201-5528341.\n\nHarbor & Pine support (support@example.com):\nThanks.\n\nCustomer (Test <test@example.com>):\nMissing screws."
     plan = issue_plan()
+    plan.issue_evidence[0].evidence_ids = ["C2"]
     assert check(plan, thread) is None
     recover_order(plan.issue, customer_text(thread))
     assert plan.issue.order_number == "112-4839201-5528341"
@@ -367,3 +365,55 @@ def test_handoff_and_commitment_cannot_be_rendered():
     result.promises_an_action = True
     with pytest.raises(ValueError):
         result.render()
+
+
+def test_issue_values_require_more_than_reference_membership():
+    plan = AnswerPlan(
+        action="continue",
+        intent="product_issue",
+        reason="supported",
+        missing_facts=[],
+        requirements=[
+            {"instruction": "Assess the leak", "policy_id": "paddle-boards:1"}
+        ],
+        issue=Issue(
+            product="paddle-board",
+            problem="slow-leak",
+            days_since_delivery=12,
+            valve_checked=True,
+        ),
+        issue_evidence=[
+            {"field": field, "evidence_ids": ["C1"]}
+            for field in ("problem", "days_since_delivery", "valve_checked")
+        ],
+    )
+    text = "I performed the valve check. It arrived 12 days ago."
+    assert check(plan, text, section="paddle-boards") is None
+    plan.issue.days_since_delivery = 45
+    assert check(plan, text, section="paddle-boards") == "unverified_delivery_age"
+    plan.issue.days_since_delivery = 12
+    assert (
+        check(
+            plan,
+            "I have not checked the valve. It arrived 12 days ago.",
+            section="paddle-boards",
+        )
+        == "unverified_valve_completion"
+    )
+
+
+def test_multiple_orders_do_not_authorize_a_guessed_identifier():
+    plan = issue_plan(order_number="123-1234567-1234567")
+    assert (
+        check(
+            plan,
+            "Missing screws. Order 123-1234567-1234567. Order 112-1234567-1234567.",
+        )
+        == "unverified_order_number"
+    )
+
+
+def test_duplicate_field_references_rejected():
+    plan = issue_plan()
+    plan.issue_evidence.append(plan.issue_evidence[0].model_copy())
+    assert check(plan, "Missing screws") == "unverified_issue_evidence"

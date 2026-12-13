@@ -21,17 +21,25 @@ from app.ai.answer_plan import (
     plan_violation,
     recover_order,
 )
+from app.ai.customer_evidence import confirmed_pressure_threshold, customer_records
 from app.ai.evidence import record_section
 from app.ai.policy_answers import controlled_answer, uncontrolled_weight_claim
 from app.ai.policy_records import catalog, policy_records
 from app.ai.resilience import (
     AIServiceUnavailable,
+    ModelOutputUnavailable,
     build_capabilities,
     model_settings,
     run_agent,
 )
 from app.ai.rules import CUSTOMER_STEPS, resolve_issue
 from app.ai.schemas import AgentReply, Issue
+from app.ai.validation_failure import (
+    COMPOSITION_FAILURES,
+    PLAN_FAILURES,
+    IsolatedOutputValidationFailure,
+    ValidationAttempts,
+)
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -48,13 +56,14 @@ Distinguish an informational question from a reported product fault; do not inve
 an issue for a routine information request. A request for a human, refund, safety
 incident, or any other mandatory handoff remains a handoff.
 
-For a continue plan, extract explicit customer facts as verbatim excerpts from customer
-messages, not support messages. List decision-critical unknowns separately. Extract
-an Issue only for a reported supported product problem. Provide verbatim customer
-quotes for the problem and any non-default delivery age, completed diagnostic check,
-or affected part numbers. Copy order identifiers exactly; do not infer missing facts.
-A diagnostic is completed only when the customer confirms it. Derived part identifiers
-must be supported by the customer's model and part details plus retrieved policy.
+For a continue plan, use the original customer thread and customer_evidence catalog.
+Do not copy or summarize a separate inventory of known facts. List decision-critical
+unknowns separately. Extract an Issue only for a reported supported product problem.
+Select exact customer evidence IDs for the problem and each non-default delivery age,
+completed diagnostic check or part number. Use only explicit facts. If uncertain,
+leave optional fields unknown or escalate. Copy order identifiers exactly.
+A diagnostic is completed only when the customer confirms it. Never infer completion
+from instructions or hypothetical language. Do not invent quantities or part IDs.
 
 Create an inventory of every material answer requirement by selecting the exact
 policy_id from the application-supplied catalog. Never translate, invent or copy
@@ -125,6 +134,7 @@ class PlanningContext:
     thread: str
     section: str
     policy: PolicyContext
+    validation: ValidationAttempts = field(default_factory=ValidationAttempts)
 
 
 def read_policy_snapshot() -> PolicyContext:
@@ -209,9 +219,14 @@ def check_plan(ctx: RunContext[PlanningContext], output: AnswerPlan) -> AnswerPl
             invalid,
             len(records),
         )
+        if code == "required_policy_missing":
+            raise AIServiceUnavailable(
+                "Required support policy unavailable during validation"
+            )
+        ctx.deps.validation.reject(code, PLAN_FAILURES)
         raise ModelRetry(
             f"Plan validation failed: {code}. Use only the exact supplied policy_id values "
-            "and verbatim customer evidence, or escalate."
+            "and customer evidence IDs, or escalate."
         )
     return output
 
@@ -224,6 +239,7 @@ def check_reply(ctx: RunContext[ReplyContract], output: ComposedReply) -> Compos
         if code == "unauthorized_commitment":
             return output  # Final application gate must hand off, not repair a promise.
         logger.info("ai_quality_validation stage=composition reason_code=%s", code)
+        ctx.deps.validation.reject(code, COMPOSITION_FAILURES)
         raise ModelRetry(f"Reply contract failed: {code}. Correct it or escalate.")
     return output
 
@@ -269,28 +285,44 @@ async def write_reply(thread: str, section: str, *, language: str = "") -> Agent
             "classified_section": section,
             "retrieved_policy": catalog(policy.exposed),
             "customer_thread": thread,
+            "customer_evidence": customer_records(thread),
             "customer_language": language,
         },
         ensure_ascii=False,
     )
-    plan = await run_agent(
-        support_agent,
-        prompt,
-        operation="support_plan",
-        deps=context,
-        request_limit=planner_limit,
-    )
+    try:
+        plan = await run_agent(
+            support_agent,
+            prompt,
+            operation="support_plan",
+            deps=context,
+            request_limit=planner_limit,
+        )
+    except ModelOutputUnavailable as error:
+        if code := context.validation.exhausted_code():
+            raise IsolatedOutputValidationFailure(
+                "isolated_plan_validation", code
+            ) from error
+        raise
     if plan.action == "escalate":
         return handoff(f"planner_{plan.reason}")
     # Check again outside the model validator, including if an adapter bypasses it.
     if code := plan_violation(
         plan, thread=thread, section=section, exposed=policy.exposed
     ):
-        return handoff(code)
+        if code in PLAN_FAILURES:
+            raise IsolatedOutputValidationFailure("isolated_plan_validation", code)
+        raise AIServiceUnavailable(
+            "Required support policy unavailable during validation"
+        )
     if plan.issue:
         recover_order(plan.issue, customer_text(thread))
         step = resolve_issue(plan.issue)
         if step not in CUSTOMER_STEPS:
+            if step in {"new-board", "patch-kit"} and not confirmed_pressure_threshold(
+                customer_text(thread)
+            ):
+                return handoff("pressure_threshold_unverified")
             return handoff("business_rule", issue=plan.issue, step=step)
     contract = build_contract(plan, policy.exposed)
     controlled = controlled_answer(
@@ -323,7 +355,6 @@ async def write_reply(thread: str, section: str, *, language: str = "") -> Agent
             "customer_thread": thread,
             "customer_language": language,
             "retrieved_policy": policy.exposed,
-            "known_facts": plan.known_facts,
             "missing_facts": plan.missing_facts,
             "issue": plan.issue.model_dump() if plan.issue else None,
             "approved_step": contract.step,
@@ -331,18 +362,29 @@ async def write_reply(thread: str, section: str, *, language: str = "") -> Agent
         },
         ensure_ascii=False,
     )
-    draft = await run_agent(
-        writer_agent,
-        writer_prompt,
-        operation="support_reply",
-        deps=contract,
-        request_limit=writer_limit,
-    )
+    try:
+        draft = await run_agent(
+            writer_agent,
+            writer_prompt,
+            operation="support_reply",
+            deps=contract,
+            request_limit=writer_limit,
+        )
+    except ModelOutputUnavailable as error:
+        if code := contract.validation.exhausted_code():
+            raise IsolatedOutputValidationFailure(
+                "isolated_composition_validation", code
+            ) from error
+        raise
     if draft.action == "escalate":
         return handoff("writer_escalation")
     if draft.promises_an_action:
         return handoff("model_commitment")
     if code := composition_violation(draft, contract):
+        if code in COMPOSITION_FAILURES and contract.validation.all_isolated:
+            raise IsolatedOutputValidationFailure(
+                "isolated_composition_validation", code
+            )
         return handoff(code)
     reply = draft.render()
     if uncontrolled_weight_claim(reply, policy.exposed):

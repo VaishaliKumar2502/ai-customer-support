@@ -392,3 +392,28 @@ async def test_controlled_answer_reason_survives_final_validation(mocked_agents)
     decision = await decision_module.decide(QUESTION)
     assert decision.action == "reply"
     assert decision.reason_code == "approved_policy_answer"
+
+
+async def test_isolated_validation_failure_is_safe_and_observable(mocked_agents):
+    from app.ai.validation_failure import IsolatedOutputValidationFailure
+
+    _, support = mocked_agents
+    support.side_effect = IsolatedOutputValidationFailure(
+        "isolated_plan_validation", "unverified_issue_evidence"
+    )
+    decision = await decision_module.decide(QUESTION)
+    assert decision.action == "escalate"
+    assert decision.proposed_action is None
+    assert decision.reason.startswith("Technical AI failure:")
+    assert decision.failure_kind == "isolated_plan_validation"
+    assert decision.validation_code == "unverified_issue_evidence"
+
+
+async def test_high_confidence_language_conflict_is_corrected(mocked_agents):
+    classifier, support = mocked_agents
+    classifier.return_value.language = "German"
+    text = "My board is soft every morning. I think it has a leak."
+    decision = await decision_module.decide(text)
+    support.assert_awaited_once_with(text, "shelving", language="English")
+    assert decision.classified_language == "German"
+    assert decision.selected_language == "English"

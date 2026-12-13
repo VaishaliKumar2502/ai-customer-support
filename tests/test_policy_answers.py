@@ -203,3 +203,27 @@ def test_freeform_weight_claim_in_board_context_requires_review(board_policy, re
 def test_weight_guard_not_a_generic_block_on_numbers(board_policy):
     assert not uncontrolled_weight_claim("Inflate to 15 PSI.", board_policy)
     assert not uncontrolled_weight_claim("110 kg", {"shelving": "Different policy"})
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        (
+            "The combined weight is 85 kg.",
+            "10'6\" All-round is the smallest listed board within its 85 kg capacity.",
+        ),
+        (
+            "The combined weight is 85.01 kg.",
+            "11' All-round is the smallest listed board within its 110 kg capacity.",
+        ),
+        (
+            "The combined weight is 130.01 kg.",
+            "none of the listed boards is within its rated limit",
+        ),
+    ],
+)
+def test_controlled_personalization_boundaries(board_policy, text, expected):
+    outcome = render(board_policy, thread=text)
+    assert outcome.reply is not None
+    assert expected in outcome.reply
+    assert reply_violation(outcome.reply) is None

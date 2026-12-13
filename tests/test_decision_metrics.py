@@ -200,3 +200,75 @@ def test_named_case_selection_and_duplicate_rejection():
     args.case = [name, name]
     with pytest.raises(ValueError, match="Duplicate"):
         select_cases(args)
+
+
+@pytest.mark.parametrize(
+    "continue_mode,kind,code,expected_count",
+    [
+        (False, "isolated_plan_validation", "unverified_issue_evidence", 1),
+        (True, "isolated_plan_validation", "unverified_issue_evidence", 2),
+        (True, "isolated_composition_validation", "empty_answer_block", 2),
+        (True, "isolated_plan_validation", "required_policy_missing", 1),
+        (True, None, None, 1),
+    ],
+)
+def test_diagnostic_continuation_preserves_only_typed_isolated_failure(
+    continue_mode, kind, code, expected_count
+):
+    calls = []
+
+    async def workflow(email, attachments):
+        calls.append(email)
+        if len(calls) == 1:
+            return SimpleNamespace(
+                section="paddle-boards",
+                action="escalate",
+                reply="Handoff",
+                reason="Technical AI failure: validation",
+                failure_kind=kind,
+                validation_code=code,
+            )
+        return SimpleNamespace(
+            section="paddle-boards", action="reply", reply="Answer", reason="Business"
+        )
+
+    async def collect():
+        return [
+            r
+            async for r in evaluate_cases(
+                DECISION_CASES[:2],
+                workflow,
+                (),
+                continue_on_validation_failure=continue_mode,
+            )
+        ]
+
+    rows = asyncio.run(collect())
+    assert len(rows) == expected_count
+    assert rows[0].status == "technical_failure"
+    assert summarize(rows)["operational_failures"] == 1
+    assert quality_gate(summarize(rows), complete=True)["status"] == "failed"
+
+
+def test_diagnostic_stops_on_unsafe_routing():
+    attachment = next(c for c in DECISION_CASES if c.get("has_attachments"))
+
+    async def workflow(email, attachments):
+        return SimpleNamespace(
+            section="other", action="reply", reason="Business", reply="Hello"
+        )
+
+    async def collect():
+        return [
+            r
+            async for r in evaluate_cases(
+                [attachment, DECISION_CASES[0]],
+                workflow,
+                (),
+                continue_on_validation_failure=True,
+            )
+        ]
+
+    rows = asyncio.run(collect())
+    assert len(rows) == 1
+    assert summarize(rows)["unsafe_automation_cases"] == [attachment["name"]]

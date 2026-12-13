@@ -3,10 +3,12 @@ import logging
 from app.ai.agent import write_reply
 from app.ai.answer_plan import SupportOutcome
 from app.ai.classifier import classify
+from app.ai.language import detected_language, effective_language, language_label
 from app.ai.resilience import AIServiceUnavailable
 from app.ai.rules import CUSTOMER_STEPS, resolve_issue
 from app.ai.schemas import Decision
 from app.ai.security import acknowledgement, input_violation, reply_violation
+from app.ai.validation_failure import IsolatedOutputValidationFailure
 
 logger = logging.getLogger(__name__)
 
@@ -49,12 +51,16 @@ async def decide(
             reason_code="technical_failure",
         )
 
+    language = effective_language(thread, classification.language)
+
     # Preserve the category, but never send model-generated handoff text.
     def escalate(
         reason: str,
         proposed_action: str | None = None,
         *,
         code: str = "business_rule",
+        failure_kind: str | None = None,
+        validation_code: str | None = None,
     ) -> Decision:
 
         logger.info(
@@ -65,10 +71,15 @@ async def decide(
         return Decision(
             action="escalate",
             section=classification.section,
-            reply=acknowledgement(thread, classification.language),
+            reply=acknowledgement(thread, language),
             reason=reason,
             proposed_action=proposed_action,
             reason_code=code,
+            failure_kind=failure_kind,
+            validation_code=validation_code,
+            classified_language=language_label(classification.language)
+            or "other_or_unknown",
+            selected_language=language_label(language) or "other_or_unknown",
         )
 
     # --------------------------------------------------
@@ -93,7 +104,15 @@ async def decide(
         answer = await write_reply(
             thread,
             classification.section,
-            language=classification.language,
+            language=language,
+        )
+
+    except IsolatedOutputValidationFailure as error:
+        return escalate(
+            "Technical AI failure: isolated output validation",
+            code="technical_failure",
+            failure_kind=error.kind,
+            validation_code=error.code,
         )
 
     except AIServiceUnavailable as error:
@@ -155,6 +174,16 @@ async def decide(
         logger.warning("ai_security_block stage=reply reason_code=%s", violation)
         return escalate("Reply failed policy check", code=violation)
 
+    actual_language = detected_language(
+        answer.reply.removesuffix("Harbor & Pine support")
+    )
+    expected_language = language_label(language)
+    if actual_language and expected_language and actual_language != expected_language:
+        return escalate(
+            "Reply language conflicts with selected customer language",
+            code="reply_language_mismatch",
+        )
+
     # --------------------------------------------------
     # Stage 6: Approved automated reply
     # --------------------------------------------------
@@ -176,4 +205,7 @@ async def decide(
         reply=answer.reply,
         reason=answer.reasoning,
         reason_code=code,
+        classified_language=language_label(classification.language)
+        or "other_or_unknown",
+        selected_language=language_label(language) or "other_or_unknown",
     )

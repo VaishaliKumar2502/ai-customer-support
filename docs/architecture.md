@@ -41,12 +41,12 @@ sequenceDiagram
         W->>DB: Read one policy snapshot
         DB-->>W: Close read transaction
         W->>Q: Admit planning attempt
-        W->>M: Plan with required policy and optional read-only tools
+        W->>M: Plan with policy and customer evidence references
         M-->>W: Structured answer plan
-        W->>W: Validate plan and resolve permitted business step
+        W->>W: Validate references and bounded extracted values; resolve permitted step
         opt Customer-facing reply permitted
             alt Covered controlled policy
-                W->>W: Check source revisions and render fixed conditional guidance
+                W->>W: Check source revisions and render controlled conditional guidance
             else Open-ended reply
                 W->>Q: Admit composition attempt
                 W->>M: Compose with approved step and requirements
@@ -65,7 +65,7 @@ sequenceDiagram
     P->>DB: Record labels applied
 ```
 
-The diagram describes the V2.1 candidate implementation, not a measured new semantic result. See [V2.1 remediation](quality-architecture-v2-1.md). The diagram simplifies retries and validation. The classifier runs before mandatory attachment/instruction-override checks. A technical deferral can prevent a send. The system does not perform a live refund or ship a replacement; proposed actions go to a human. No database lock is held during Gmail or Gemini requests.
+The diagram describes the V2.3 candidate implementation, not a measured new semantic result. See [V2.3 implementation and verification](quality-architecture-v2-3.md). The diagram simplifies retries and validation. The classifier runs before mandatory attachment/instruction-override checks. A technical deferral can prevent a send. The system does not perform a live refund or ship a replacement; proposed actions go to a human. No database lock is held during Gmail or Gemini requests.
 
 ## Event lifecycle
 

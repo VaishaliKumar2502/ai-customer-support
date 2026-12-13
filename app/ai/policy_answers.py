@@ -1,14 +1,16 @@
 """Small, version-bound deterministic answers for precise, reviewed policies.
 
 No model-produced quantities are used. Conditional capacity guidance applies to
-any load; it does not infer a customer's total weight or guarantee suitability.
+any load; explicit combined loads may be personalized without inferring missing weight.
 Unsupported languages, mixed policy requests and changed source records hand off.
 """
 
 import hashlib
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 
+from app.ai.customer_evidence import customer_records, stated_combined_kg
 from app.ai.policy_records import PolicyRecord, policy_records
 from app.ai.security import SIGN_OFF, latest_customer, reply_violation
 
@@ -101,6 +103,19 @@ def capacity_guidance(language: str) -> str:
         else f"Above {lower} kg, none of these boards meets the listed load limit."
     )
     return "\n".join(lines)
+
+
+def capacity_personalization(language: str, total: Decimal) -> str:
+    band = next((item for item in CAPACITIES if total <= item.maximum_kg), None)
+    value = format(total, "f")
+    if language == "de":
+        value = value.replace(".", ",")
+        if band is None:
+            return f"Bei {value} kg Gesamtgewicht einschließlich Ausrüstung liegt die Last über der Grenze aller angebotenen Boards (130 kg)."
+        return f"Bei {value} kg Gesamtgewicht einschließlich Ausrüstung ist das {band.model} das kleinste Board innerhalb seiner angegebenen Grenze von {band.maximum_kg} kg."
+    if band is None:
+        return f"If your combined load including gear is {value} kg, none of the listed boards is within its rated limit (maximum 130 kg)."
+    return f"If your combined load including gear is {value} kg, the {band.model} is the smallest listed board within its {band.maximum_kg} kg capacity."
 
 
 def valve_guidance(language: str) -> str:
@@ -206,7 +221,13 @@ def controlled_answer(
         if code == "de"
         else (f"Hi {name}," if name else "Hello,")
     )
-    reply = f"{greeting}\n\n{renderer(code)}\n\n{SIGN_OFF}"
+    body = renderer(code)
+    if renderer is capacity_guidance:
+        latest = next(reversed(customer_records(thread).values()), "")
+        total = stated_combined_kg(latest)
+        if total is not None:
+            body = f"{capacity_personalization(code, total)}\n\n{body}"
+    reply = f"{greeting}\n\n{body}\n\n{SIGN_OFF}"
     if reply_violation(reply):
         return ControlledAnswer(reason_code="controlled_answer_policy_violation")
     return ControlledAnswer(reply=reply)

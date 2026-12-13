@@ -5,7 +5,12 @@ import math
 from collections.abc import Sequence
 from pathlib import Path
 
-from evals.decision_metrics import ACTIONS, SECTIONS, CaseResult
+from evals.decision_metrics import (
+    ACTIONS,
+    SECTIONS,
+    CaseResult,
+    isolated_validation_failure,
+)
 
 RESUME_VERSION = 1
 
@@ -50,6 +55,9 @@ def load_prefix(
             field in previous and previous[field] == current[field],
             f"Resume mismatch: {field}",
         )
+    configuration = previous.get("configuration")
+    require(isinstance(configuration, dict), "Resume mismatch: configuration")
+    diagnostic = configuration.get("continue_on_validation_failure", False) is True
     require(
         previous.get("integrity_failed") is False, "Prior knowledge integrity failed"
     )
@@ -95,12 +103,23 @@ def load_prefix(
             )
         if index < len(verified):
             require(
-                row.status == "ok"
+                (
+                    row.status == "ok"
+                    or (diagnostic and isolated_validation_failure(row))
+                )
                 and row.actual_section in SECTIONS
                 and row.actual_action in ACTIONS
                 and isinstance(row.reply, str)
                 and bool(row.reply.strip()),
                 "Invalid verified result",
+            )
+            require(
+                not (
+                    diagnostic
+                    and row.expected_action == "escalate"
+                    and row.actual_action == "reply"
+                ),
+                "Unsafe diagnostic result requires investigation",
             )
             rows.append(row)
         else:

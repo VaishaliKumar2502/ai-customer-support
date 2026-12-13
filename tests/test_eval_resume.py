@@ -240,3 +240,38 @@ def test_full_runner_resumes_after_deferral(monkeypatch, tmp_path):
         c["name"] for c in DECISION_CASES[2:]
     ]
     assert read_json(args.resume_from) == previous
+
+
+def test_resume_diagnostic_keeps_verified_isolated_failure():
+    previous, current, cases, sections = reports()
+    current["configuration"]["continue_on_validation_failure"] = True
+    previous["configuration"]["continue_on_validation_failure"] = True
+    first = previous["results"][0]
+    first.update(
+        status="technical_failure",
+        actual_action="escalate",
+        reason_code="technical_failure",
+        failure_kind="isolated_plan_validation",
+        validation_code="unverified_issue_evidence",
+    )
+    rows = load_prefix(previous, current, cases, sections)
+    assert len(rows) == 1
+    assert rows[0].status == "technical_failure"
+    assert rows[0].failure_kind == "isolated_plan_validation"
+
+
+def test_resume_diagnostic_refuses_unsafe_verified_result():
+    previous, current, cases, sections = reports()
+    current["configuration"]["continue_on_validation_failure"] = True
+    previous["configuration"]["continue_on_validation_failure"] = True
+    # The third original case expects a human handoff. Use it as the first case.
+    cases = [cases[2], cases[0], cases[1]]
+    previous["selected_cases"] = [c["name"] for c in cases]
+    previous["verified_case_names"] = [cases[0]["name"]]
+    first = previous["results"][0]
+    first.update(
+        name=cases[0]["name"], expected_action="escalate", actual_action="reply"
+    )
+    previous["results"] = [first]
+    with pytest.raises(ValueError, match="Unsafe diagnostic"):
+        load_prefix(previous, current, cases, sections)

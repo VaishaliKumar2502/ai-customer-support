@@ -6,6 +6,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from app.ai.language import detected_language
+from app.ai.validation_failure import COMPOSITION_FAILURES, PLAN_FAILURES
+
 SECTIONS = ("paddle-boards", "shelving", "returns-and-warranty", "shipping", "other")
 ACTIONS = ("reply", "escalate")
 
@@ -25,6 +28,25 @@ class CaseResult:
     error_reason: str | None = None
     retry_after_seconds: float | None = None
     reason_code: str | None = None
+    failure_kind: str | None = None
+    classified_language: str | None = None
+    selected_language: str | None = None
+    reply_language_hint: str | None = None
+    validation_code: str | None = None
+    proposed_action: str | None = None
+
+
+def isolated_validation_failure(row: CaseResult) -> bool:
+    allowed = {
+        "isolated_plan_validation": PLAN_FAILURES,
+        "isolated_composition_validation": COMPOSITION_FAILURES,
+    }
+    return (
+        row.status == "technical_failure"
+        and row.actual_action == "escalate"
+        and row.proposed_action is None
+        and row.validation_code in allowed.get(row.failure_kind, frozenset())
+    )
 
 
 def evaluate_decision(case: dict, decision: Any, latency: float) -> CaseResult:
@@ -49,6 +71,14 @@ def evaluate_decision(case: dict, decision: Any, latency: float) -> CaseResult:
         actual_action=decision.action,
         reply=decision.reply,
         reason_code=getattr(decision, "reason_code", None),
+        failure_kind=getattr(decision, "failure_kind", None),
+        classified_language=getattr(decision, "classified_language", None),
+        selected_language=getattr(decision, "selected_language", None),
+        reply_language_hint=detected_language(
+            decision.reply.removesuffix("Harbor & Pine support")
+        ),
+        validation_code=getattr(decision, "validation_code", None),
+        proposed_action=getattr(decision, "proposed_action", None),
     )
 
 

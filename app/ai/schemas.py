@@ -87,3 +87,9 @@ class Decision(BaseModel):
     reason: str
     proposed_action: str | None = None
     reason_code: str | None = None
+    failure_kind: (
+        Literal["isolated_plan_validation", "isolated_composition_validation"] | None
+    ) = None
+    validation_code: str | None = None
+    classified_language: str | None = None
+    selected_language: str | None = None

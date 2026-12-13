@@ -4,7 +4,7 @@ A production-oriented engineering portfolio for a fictional retail support busin
 
 **Release scope: controlled sandbox demonstration only.** Routing passed on the curated 24-case dataset; strict answer quality failed. Do not enable unattended real-customer email delivery. This is not a claim of enterprise production readiness.
 
-> **Quality architecture V2.1 candidate:** V2 stopped after two cases (one incomplete answer, one planning validation failure). V2.1 uses request-scoped policy references and version-bound deterministic English/German responses for selected capacity and valve-check policies. Its live quality is not yet verified. The dashboard continues to replay the historical reviewed revision. See [V2.1 remediation](docs/quality-architecture-v2-1.md) and [historical V2 design](docs/quality-architecture-v2.md).
+> **Quality V2.3 candidate (pending full locked CI and live verification):** V2.2 passed an eight-case routing diagnostic, but the broader regression and development runs stopped on customer-fact validation. V2.3 removes redundant fact copying, uses customer evidence references and bounded value checks, adds language diagnostics and explicit combined-load personalization, and supports safe diagnostic continuation. The dashboard still replays historical reviewed evidence. See [V2.3 implementation and verification](docs/quality-architecture-v2-3.md).
 
 ## Engineering highlights
 
