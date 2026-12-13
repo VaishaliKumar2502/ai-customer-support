@@ -501,6 +501,7 @@ async def test_normal_cooling_needs_no_composer(monkeypatch):
 @pytest.mark.parametrize(
     "name,expected,proposal",
     [
+        ("slow-leak-first-contact", "reply", None),
         ("slow-leak-after-valve-check", "escalate", "new-board"),
         ("gen-valve-followup-31", "escalate", "patch-kit"),
         ("gen-valve-missing-age", "reply", None),

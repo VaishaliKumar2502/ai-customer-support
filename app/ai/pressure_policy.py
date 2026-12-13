@@ -20,6 +20,7 @@ from app.ai.policy_answers import (
     BOARD_SECTION,
     approved_board_policy,
     language_code,
+    valve_guidance,
 )
 from app.ai.rules import resolve_issue
 from app.ai.schemas import Issue
@@ -101,8 +102,34 @@ def measured_cooling_loss(thread: str) -> Decimal | None:
     return None
 
 
+# Only uncomplicated first-contact reports. Full matching prevents a recognized
+# phrase from swallowing a second request or a completed diagnostic.
+_FIRST_CONTACT = re.compile(
+    r"(?:my|the) (?:inflatable )?(?:paddle )?board "
+    r"(?:is (?:soft|deflated) (?:every morning|each morning|overnight)"
+    r"|(?:loses|is losing) air (?:overnight|every night|every morning|slowly)"
+    r"|(?:has|seems to have) a slow leak)"
+    r"[.!]?(?:\s+(?:i (?:think|suspect) it has a leak[.!]?"
+    r"|(?:what should i do|how can i check (?:it|for a leak))\?))?",
+    re.I,
+)
+
+
+def explicit_first_contact_leak(thread: str) -> bool:
+    records = customer_records(thread)
+    if len(records) != 1 or re.search(r"^Harbor & Pine support \(", thread, re.M):
+        return False
+    text = " ".join(next(iter(records.values())).split())
+    return _FIRST_CONTACT.fullmatch(text) is not None
+
+
 def _reply(
-    thread: str, language: str, body: str, *, issue: Issue | None = None
+    thread: str,
+    language: str,
+    body: str,
+    *,
+    issue: Issue | None = None,
+    step: str | None = None,
 ) -> PressureOutcome:
     name, _ = latest_customer(thread)
     if language == "de":
@@ -113,7 +140,7 @@ def _reply(
     if reply_violation(rendered):
         return PressureOutcome(reason_code="controlled_answer_policy_violation")
     return PressureOutcome(
-        reply=rendered, issue=issue, step="ask-details" if issue else None
+        reply=rendered, issue=issue, step=step or ("ask-details" if issue else None)
     )
 
 
@@ -133,7 +160,13 @@ def pressure_outcome(
         if section == BOARD_SECTION and not followup
         else None
     )
-    if not followup and loss is None:
+    first_contact = (
+        section == BOARD_SECTION
+        and not followup
+        and loss is None
+        and explicit_first_contact_leak(thread)
+    )
+    if not followup and loss is None and not first_contact:
         return None
     if section != BOARD_SECTION:
         # A classification mistake must not bypass an explicit continued leak.
@@ -202,6 +235,19 @@ def pressure_outcome(
             )
         return _reply(thread, code, body, issue=issue)
     code = language_code(language)
+    if first_contact:
+        # The recognizer is English-only. Do not guess a different language.
+        if code != "en":
+            return PressureOutcome(reason_code="policy_language_unsupported")
+        issue = Issue(product="paddle-board", problem="slow-leak")
+        return _reply(
+            thread,
+            code,
+            "A loss of 1 to 2 PSI overnight is normal when the air cools. "
+            "If you suspect a leak, check the valve.\n\n" + valve_guidance(code),
+            issue=issue,
+            step=resolve_issue(issue),
+        )
     if code != "en":
         # The direct measured-question recognizer is English-only.
         return None

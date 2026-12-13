@@ -12,7 +12,7 @@ We use a non-root Docker container for the **credential-free replay API and UI o
 uv run --locked uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open http://127.0.0.1:8000/dashboard/ . No `.env` is required in replay mode; the API does not import database configuration in this mode. The dashboard uses a safe projection of the actual reviewed candidate, not invented data. All 24 cases can be filtered. Six cases have short reviewed synthetic excerpts; all expose decisions, latency, rubric verdicts and retrieval section names. Baseline metrics are from the historical handoff. The dashboard does not replay model requests or simulate real database traffic.
+Open http://127.0.0.1:8000/dashboard/ . No `.env` is required in replay mode; the API does not import database configuration in this mode. The release overview presents revision-specific aggregate results from recorded runs; the historical review and case explorer use the unchanged safe projection of the actual reviewed candidate, not invented data. All 24 cases can be filtered. Six cases have short reviewed synthetic excerpts; all expose decisions, latency, rubric verdicts and retrieval section names. Baseline metrics are from the historical handoff. The dashboard does not replay model requests or simulate real database traffic.
 
 If the application dependencies are not available, use only Python's static server:
 
@@ -47,9 +47,9 @@ The included `portfolio-pages.yml` is manual (`workflow_dispatch`). After mergin
 1. Review exactly the four files in `app/dashboard/` that will be published.
 2. In GitHub Settings → Pages → Build and deployment, select GitHub Actions as the source.
 3. In Actions, select **Publish sanitized portfolio dashboard**, then **Run workflow** from the reviewed default branch. Inspect the successful run's deployment URL; do not guess the URL or claim deployment before the run succeeds.
-4. Verify the public page shows the recorded evidence, not live DB information. The live-operations button refuses non-localhost origins; there are no email send, poll or knowledge-edit endpoints in this static deployment.
+4. Verify the public page shows the recorded evidence, not live DB information. The local-operations button is disabled on non-localhost origins; there are no email send, poll or knowledge-edit endpoints in this static deployment.
 
-The workflow publishes only `index.html`, `styles.css`, `dashboard.js` and `evaluation.json`. It does not package `.env`, raw evaluations, the database, logs, or the backend. A Pages site is public even when the source repository is private on an eligible plan; never publish confidential data. No automatic publication on push is configured.
+The workflow publishes the updated overview and unchanged historical case data through only `index.html`, `styles.css`, `dashboard.js` and `evaluation.json`. It does not package `.env`, raw evaluations, the database, logs, or the backend. A Pages site is public even when the source repository is private on an eligible plan; never publish confidential data. No automatic publication on push is configured.
 
 ## 4. Reproduce the public projection (offline)
 

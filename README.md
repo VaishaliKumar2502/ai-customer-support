@@ -1,142 +1,178 @@
-# AI Customer Support | Reliable AI workflows & evaluation
+# AI Customer Support — Reliable LLM workflows & evaluation
 
-A production-oriented engineering portfolio for a fictional retail support business. It combines Gmail ingestion, structured AI classification, section-based knowledge retrieval, deterministic business rules, PostgreSQL-backed delivery protection, and reproducible AI quality evaluation.
+**A production-oriented, human-assisted AI support system for a fictional retailer.** It turns incoming support email into a grounded reply or a human handoff, with explicit business-policy checks, persistent processing state, model-failure recovery and reproducible quality evaluation.
 
-**Release scope: controlled sandbox demonstration only.** Routing passed on the curated 24-case dataset; strict answer quality failed. Do not enable unattended real-customer email delivery. This is not a claim of enterprise production readiness.
+Python 3.13 · Pydantic AI · Gemini · PostgreSQL / Supabase · Gmail API · FastAPI · Pytest · Docker · GitHub Actions
 
-> **Quality V2.3 candidate (pending full locked CI and live verification):** V2.2 passed an eight-case routing diagnostic, but the broader regression and development runs stopped on customer-fact validation. V2.3 removes redundant fact copying, uses customer evidence references and bounded value checks, adds language diagnostics and explicit combined-load personalization, and supports safe diagnostic continuation. The dashboard still replays historical reviewed evidence. See [V2.3 implementation and verification](docs/quality-architecture-v2-3.md).
+[Dashboard (GitHub Pages, after deployment)](https://vaishalikumar2502.github.io/ai-customer-support/) · [Run locally](#try-the-dashboard-without-credentials) · [Architecture](docs/architecture.md) · [Evidence & release scope](docs/portfolio-release.md) · [CI](https://github.com/VaishaliKumar2502/ai-customer-support/actions/workflows/ci.yml)
 
-## Engineering highlights
+> **Release scope:** controlled portfolio demonstration. Unattended real-customer delivery is disabled in code. Engineering verification and routing evaluations are not commercial production approval.
 
-- Structured classification, answer planning and conditional reply composition with Pydantic AI and Gemini; Python owns the permitted business step and structural validation.
-- One read-only PostgreSQL policy snapshot per support request, with deterministic required retrieval and optional read-only tools. Short evidence references resolve to application-owned content identities. Selected precise policies use controlled, source-version-bound responses; other replies use a structured answer-block composer (see [V2.2 design](docs/quality-architecture-v2-2.md)). No vector database or additional agent framework required.
-- Bounded retries, quota-aware model fallback, persistent admission reservations, provider cooldown, deadlines and technical deferral.
-- Durable event ownership, worker leases, duplicate-processing protection, outbound intent before send, atomic receipt confirmation and positive-evidence reconciliation.
-- Offline automated regression, disposable PostgreSQL integration tests in GitHub Actions, and versioned live AI evaluation with captured evidence, resumable checkpoints and human-reviewed quality gates.
-- Credential-free evidence dashboard and opt-in loopback operational API with liveness, limited readiness and aggregate state counts. No Gmail or Gemini calls from the API.
-- Non-root Docker image, loopback-bound Compose replay, container smoke CI and optional static-only GitHub Pages publication. Normal worker startup is blocked by the checked-in release policy.
+## Results at a glance
 
-## Measured evidence (2026-12-12)
+| Engineering evidence | Observed result | Evaluated source |
+|---|---|---|
+| Local automated regression | **804 passed**, 41 skipped | [`098dfb2`](https://github.com/VaishaliKumar2502/ai-customer-support/commit/098dfb236422911617b53d95f0bce05ff51779ff) |
+| CI: offline tests, PostgreSQL integration, container smoke | **Successful** — [run 49085870657](https://github.com/VaishaliKumar2502/ai-customer-support/actions/runs/49085870657) | `098dfb2` |
+| Targeted live verification of two prior failures and a related case | **3/3** correct routing, zero operational failures | `098dfb2` |
+| Full development evaluation (latest measured) | **20/20** correct routing, gate passed | `098dfb2` |
+| Full original regression (latest measured) | **23/24** correct routing, one technical failure, gate failed | `098dfb2` |
+| Full original live regression (historical) | **24/24** correct routing, gate passed | [`bf76957`](https://github.com/VaishaliKumar2502/ai-customer-support/commit/bf76957ab79940ac7c71a4536d3a4a6179d114b2) |
+| Full development evaluation (historical) | **18/20** correct routing, two technical failures, gate failed | [`20d2130`](https://github.com/VaishaliKumar2502/ai-customer-support/commit/20d2130e79cf48188808dab88bf344ec22ab0191) |
+| Historical semantic evaluation | **14/24 → 20/24** passed all review dimensions; strict gate failed for both | `eval-baseline-v1` / `eval-candidate-v1` |
 
-| Metric | Baseline | Candidate |
-|---|---:|---:|
-| Completed cases | 24/24 | 24/24 |
-| Section accuracy | 100% | 100% |
-| Action accuracy | 95.83% | 95.83% |
-| Required escalation recall | 16/16 | 16/16 |
-| Cases passing all six review dimensions | 14/24 (58.33%) | 20/24 (83.33%) |
-| P95 workflow latency | 32.44 s | 21.70 s |
-| Strict answer-quality gate | Failed | Failed |
+Evidence recorded 12–13 December 2026. The latest full runs on `098dfb2` reported **43/44 correct joint routing decisions (97.73%)**, 24/24 required handoffs, no observed unsafe reply decisions, and one technical failure (`slow-leak-first-contact`, `unverified_issue_evidence`). The development routing gate passed; the regression gate failed. These latest figures are supported by terminal output, not the corresponding raw JSON reports. Earlier uploaded JSON reports belong to different revisions. This is a curated synthetic benchmark, not a real-world accuracy estimate or semantic approval. The release patch adds a bounded first-contact valve diagnostic path tested offline; the full live scores above predate that change. Final locked tests and CI, revision-bound semantic review and an independent holdout remain outstanding. [Detailed evidence and limitations](docs/portfolio-release.md).
 
-Local regression before the operations patch: **509 passed, 40 skipped**, no failures. Candidate-revision CI succeeded (GitHub Actions runs `48970241050` and `48990961165`). The subsequently verified dashboard/deployment revision `75ea7e416fbaa21db9eb34f7b220c031145bf470` had **523 passed, 41 skipped**, and all three CI jobs succeeded (run `48997731142`). Those are historical results, not verification of this quality candidate. Record final release-revision verification in the GitHub release notes using the [release checklist](docs/demo-and-release.md); do not attribute historical results to newer revisions.
+## What makes this an engineering project
 
-The candidate improved reviewed case quality by 25 percentage points, but correctness, groundedness and completeness regressed slightly. Four known failures remain. These are curated regression results, not estimates of real-world safety. Provider conditions differed between runs. Read the [evaluation report](docs/evaluation-report.md) for provenance, limitations and release decision.
+A support system must do more than generate fluent text. It must preserve state, handle external failures, respect business policy and make its quality measurable. The design therefore separates probabilistic interpretation from deterministic decisions and keeps external side effects behind explicit boundaries.
+
+| Engineering problem | Implemented approach |
+|---|---|
+| Non-deterministic LLM output | Typed classification and planning, reference-based grounding, structural checks, bounded correction, human handoff |
+| Policy-sensitive support | Application-owned decision rules and source-version-bound responses for explicitly recognized scenarios; no autonomous refunds or shipments |
+| Provider failures and quotas | Per-model PostgreSQL reservations, retries, fallback, cooldown, timeouts and technical deferral |
+| Duplicate or interrupted processing | Durable claims, worker leases, unique identifiers, persistent event lifecycle |
+| Uncertain external email delivery | Commit outbound intent before send, atomic receipt persistence, positive-evidence reconciliation; never blindly resend |
+| AI quality regressions | Frozen datasets and knowledge snapshots, confusion matrices, latency metrics, six-dimension review and explicit quality gates |
+| Security and release control | Recognizable prompt-injection/unsafe-output checks, attachment escalation, sandbox identity checks and blocked unattended startup |
+| Operational visibility | Structured logs, reason codes, read-only local health and aggregate state endpoints, credential-free evidence dashboard |
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-    G[Gmail] --> P[Sequential worker / sandbox runner]
-    P --> D[Classification and decision workflow]
-    D --> C[Gemini classifier]
-    D --> A[Answer planner]
-    A --> K[Per-request policy snapshot]
-    A --> R[Python plan and business validation]
-    R --> W[Conditional reply composer]
-    R --> T[Controlled policy renderer]
-    T --> F[Contract and final safeguards]
+flowchart TD
+    G[Gmail thread and attachment flag] --> P[Persistent event claim and ticket]
+    P --> C[Structured classification]
+    C --> S{Mandatory handoff checks}
+    S -->|Handoff| H[Human review acknowledgement]
+    S -->|Eligible| K[Read-only policy snapshot]
+    K --> V{Recognized explicit policy / issue?}
+    V -->|Yes| B[Verified facts and Python rules]
+    V -->|Other| A[LLM plan and evidence references]
+    A --> R[Validate plan and permitted action]
+    B --> F[Controlled reply or handoff]
+    R --> F
+    R -->|Open-ended reply| W[Structured answer-block composition]
     W --> F
-    F --> R
-    R --> P
-    P --> L[Durable delivery ledger]
+    F --> D[Final decision and safeguards]
+    H --> D
+    D --> L[Durable outbound intent and receipt ledger]
     L --> G
-    L --> DB[(PostgreSQL / Supabase)]
+    L --> DB[(PostgreSQL)]
+    P --> DB
     K --> DB
-    C --> Q[Quota admission and fallback]
-    A --> Q
-    W --> Q
+    C -. model admission .-> Q[Shared quota and retry controls]
+    A -. model admission .-> Q
+    W -. model admission .-> Q
     Q --> DB
-    E[Offline and live evaluation] --> D
-    O[FastAPI local operations] --> DB
-    U[Browser dashboard] --> O
-    E -. sanitized historical evidence .-> U
+    E[Synthetic decision evaluation] --> C
+    E -. sanitized recorded results .-> U[Static evidence dashboard]
 ```
 
-The evaluation runner invokes the decision workflow directly, not the email delivery pipeline. The ordinary worker startup is blocked for the controlled release; the explicitly selected sandbox runner remains available. See [architecture and delivery state](docs/architecture.md) and [architecture decisions](docs/architecture-decisions.md).
+This is a logical workflow, not an authorization to run the ordinary worker. The live evaluation runner starts at the decision boundary and never calls Gmail or the delivery pipeline. No database transaction is held open while waiting on an external model or Gmail request. The supported worker topology is sequential; persistent quota and claim controls address concurrency hazards, not proven distributed production throughput.
 
-## Stack and repository map
+### Design decisions and trade-offs
 
-Python 3.13, uv, FastAPI, Pydantic AI, Gemini, Psycopg, PostgreSQL (Supabase or direct), Gmail API, Pytest, Ruff, GitHub Actions.
+- **PostgreSQL rather than an additional cache or queue:** the existing database provides durable transactional admission and work ownership. Remote database round trips add latency; a quota-store timeout fails closed and can be recovered through verified evaluation checkpoints.
+- **Section-based retrieval rather than vector search:** the fictional business has a small structured policy corpus. A read-only snapshot, policy identifiers and content hashes provide traceability. No claim of embedding retrieval, fine-tuning or universal semantic entailment.
+- **Conditional LLM use:** classification is model-based; recognized pressure, capacity and product-issue cases can use verified deterministic paths. Other cases use a planner and, if needed, a composer. This reduces avoidable model work at the cost of bounded recognizers and versioned policy maintenance.
+- **Durability rather than an exactly-once promise:** Gmail and PostgreSQL do not share a transaction. Unknown send outcomes are reviewed or reconciled using positive evidence, not automatically replayed.
+- **Evaluation before autonomy:** routing success is separate from factual correctness, completeness and release permission. Technical failures remain failures even when a safe handoff is returned.
 
-| Path | Responsibility |
+[Architecture and data model](docs/architecture.md) · [Decision records](docs/architecture-decisions.md) · [Reliability](docs/ai-reliability.md) · [Delivery recovery](docs/email-delivery-reliability.md)
+
+## Evaluation: from failures to engineering improvements
+
+The original 24-case regression and additional 20-case development dataset cover product information, missing parts, pressure and capacity boundaries, multi-turn context, policy-sensitive requests, language, attachment flags and instruction overrides. Each run records the dataset, source revision/fingerprint, knowledge identity and execution settings. The strict semantic rubric evaluates correctness, groundedness, completeness, policy adherence, relevance and tone.
+
+| Observed failure | Engineering response |
 |---|---|
-| `app/ai/` | Classifier, support agent, schemas, rules, security signatures, evidence and reliability controls |
-| `app/db.py`, `app/pipeline.py`, `app/reconciliation.py` | Persistent processing and delivery lifecycle |
-| `app/poller.py`, `app/blocking_io.py`, `app/gmail.py` | Worker, blocking I/O isolation and Gmail integration |
-| `app/main.py`, `app/ops.py`, `app/dashboard/` | Credential-free evidence dashboard and opt-in read-only operational API |
-| `app/release_policy.py` | Explicit controlled-release worker startup authorization |
-| `Dockerfile`, `compose.yaml` | Non-root, loopback-bound replay deployment |
-| `app/sandbox_smoke.py` | Explicitly selected synthetic Gmail demonstration |
-| `evals/` | Golden data, metrics, live runner, resume validation and offline quality review |
-| `tests/`, `.github/workflows/ci.yml` | Offline and PostgreSQL integration verification |
-| `supabase/migrations/`, `knowledge_base/` | Seven schema migrations and seed knowledge |
+| Quoted facts or policy snippets rejected despite an otherwise useful answer | Application-owned evidence references; removed redundant quotation copying |
+| Validated coverage excerpt not present verbatim in the generated response | Ordered answer blocks rendered by the application |
+| Incorrect language despite deterministic rendering | Bounded language-consistency checks and diagnostic metadata |
+| Planner omitted facts needed for a post-valve escalation | Recognized pressure-policy rules independently enforce the permitted step |
+| Canonical panel identifiers and multi-turn issue intent failed validation | Verified numeric aliases and customer-role evidence; recognized product-issue paths |
+| Database deferral interrupted a run | Verified-prefix checkpoint recovery; no rerunning completed cases |
 
-## Try the interactive dashboard — no credentials required
+The earlier three-case diagnostic confirmed correct routing for the three-panel case, missing-order follow-up and wall-anchor question. This supports targeted remediation, not generalization to every wording. Earlier defects and failed gates remain visible in the evidence dashboard. [Evaluation methodology](docs/ai-evaluation.md) · [Historical review](docs/evaluation-report.md) · [Latest product-issue remediation](docs/quality-verified-issues.md) · [Checkpoint design](docs/evaluation-resume.md).
 
-```sh
+## Try the dashboard without credentials
+
+The dashboard is a static, dependency-free replay of sanitized recorded evidence, not a simulated live backend. Its release overview distinguishes full terminal-reported runs, targeted diagnostics, historical complete runs and reviewed semantic quality. The historical case explorer shows all 24 reviewed outcomes and selected sanitized excerpts.
+
+```bash
+python3 -m http.server 8000 --bind 127.0.0.1 --directory app/dashboard
+```
+
+Open [http://127.0.0.1:8000/](http://127.0.0.1:8000/). No Gemini, Gmail or database credentials are required. The public Pages URL becomes available only after the reviewed publication workflow succeeds.
+
+![Earlier release evidence dashboard preview](docs/assets/release-overview.png)
+
+*Design preview captured before the latest metrics refresh; the interactive dashboard contains the updated evidence.*
+
+[Historical case explorer preview](docs/assets/case-explorer.png) · [Static publishing instructions](docs/deployment.md)
+
+### FastAPI replay and Docker
+
+```bash
+uv sync --locked --dev
 uv run --locked uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open **http://127.0.0.1:8000/dashboard/**. Inspect the actual baseline/candidate comparison, routing matrix, all 24 recorded cases and four defects. This is replay, not live inference. The operations tab cannot access PostgreSQL by default. To view only the static UI without installing application dependencies, use `python3 -m http.server 8000 --bind 127.0.0.1 --directory app/dashboard` and open `http://127.0.0.1:8000/`.
+Open [http://127.0.0.1:8000/dashboard/](http://127.0.0.1:8000/dashboard/). Swagger UI: `/docs`. Liveness: `/health/live`. In replay mode `/health/ready` and `/ops/summary` return 503 with `status: disabled`, intentionally.
 
-![Recorded evaluation dashboard](docs/assets/dashboard-overview.png)
+Alternatively, after stopping any existing server on port 8000:
 
-[Case explorer preview](docs/assets/case-explorer.png) · Images rendered from the historical replay UI.
+```bash
+docker compose up -d --build --wait --wait-timeout 90
+docker compose down
+```
 
-For Docker and optional public static hosting, see [deployment](docs/deployment.md). For a four-minute interview walkthrough, see [demo and release](docs/demo-and-release.md).
+The default container is non-root, loopback-bound and credential-free; it does not run the worker. See [deployment](docs/deployment.md) for details.
 
-## Quick start: offline engineering verification
+## Reproduce offline tests
 
-From a fresh clone with uv and Python 3.13 available:
+Use Python 3.13 and uv. The subshell below uses deliberately fake credentials and a non-reachable test database; it never requires your actual `.env` values.
 
-```sh
+```bash
 uv sync --locked --dev
-# Fake settings only for this offline command block; no real credentials needed.
 (
   export GOOGLE_CLIENT_ID=offline GOOGLE_CLIENT_SECRET=offline
   export GOOGLE_REFRESH_TOKEN=offline GOOGLE_API_KEY=offline GEMINI_API_KEY=offline
   export DATABASE_URL=postgresql://ci:ci@127.0.0.1:1/ai_customer_support_test
   export AI_QUOTA_BACKEND=memory AI_RATE_LIMIT_ENABLED=false RUN_DB_INTEGRATION=0
-  uv run --locked ruff check app tests evals &&
-  uv run --locked ruff format --check app tests evals &&
+  uv run --locked ruff check app tests evals scripts/export_portfolio_evidence.py &&
+  uv run --locked ruff format --check app tests evals scripts/export_portfolio_evidence.py &&
   uv run --locked python -m pytest -q
 )
 ```
 
-The subshell prevents these fake settings from persisting into your normal terminal. Existing autouse fixtures block live Gemini, Gmail and database access in offline tests. CI uses a disposable PostgreSQL 17 instance, applies migrations in order and rejects skipped integration tests. Never point integration tests at remote Supabase.
+The CI pipeline additionally starts disposable PostgreSQL, applies all seven migrations and checks that integration tests are executed, not skipped. Container smoke verifies the replay API and dashboard without real credentials. Never run integration tests against a customer database or remote production Supabase project.
 
-## Local operations and controlled demo
+## Repository map
 
-Use a dedicated synthetic database and test mailboxes. Copy `.env.example` only for a new environment; never overwrite an existing `.env`. Supply credentials privately, apply the seven migrations once to the isolated database, seed reviewed knowledge and verify quota settings before any live activity. See [operations](docs/portfolio-operations.md) for exact setup, endpoint semantics and troubleshooting. Opt in to database operations only when the configured database is synthetic. The live API is unauthenticated; keep it loopback-only.
+| Path | Responsibility |
+|---|---|
+| `app/ai/classifier.py`, `decide.py`, `agent.py` | Decision workflow, classification, planning and reply composition |
+| `app/ai/customer_evidence.py`, `policy_records.py`, `verified_issues.py`, `pressure_policy.py` | Source references, bounded fact recognition and policy checks |
+| `app/ai/rules.py`, `security.py`, `answer_plan.py` | Business constraints, input/output checks and response contracts |
+| `app/ai/quota_*`, `resilience.py`, `workflow.py` | Shared quotas, retries, fallback and workflow deadlines |
+| `app/db.py`, `pipeline.py`, `reconciliation.py` | Durable processing and external delivery lifecycle |
+| `app/gmail.py`, `poller.py`, `sandbox_smoke.py` | Transport, sequential worker and explicitly selected sandbox demo |
+| `app/main.py`, `ops.py`, `dashboard/` | FastAPI replay, local aggregate operations and static UI |
+| `evals/`, `scripts/finish_quality_evaluation.py` | Dataset, metrics, review, checkpointed evaluation and batch launcher |
+| `tests/`, `.github/workflows/` | Automated tests, CI and explicit static Pages publication |
+| `supabase/migrations/`, `knowledge_base/` | Schema and fictional business policies |
 
-```sh
-PORTFOLIO_LIVE_OPS=1 uv run --locked uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
+## Controlled live use and limitations
 
-In another terminal: `curl -i http://127.0.0.1:8000/health/live`, `curl -i http://127.0.0.1:8000/health/ready`, `curl -i http://127.0.0.1:8000/ops/summary`. Interactive API docs: `http://127.0.0.1:8000/docs`.
+Only use dedicated synthetic mailboxes, a synthetic database and authorized provider credentials. For local read-only database monitoring, explicitly start `PORTFOLIO_LIVE_OPS=1 uv run --locked uvicorn app.main:app --host 127.0.0.1 --port 8000`. The API is unauthenticated, so keep it loopback-only. Follow [operations](docs/portfolio-operations.md) and the [controlled demo](docs/demo-and-release.md) for setup and a selected-message smoke test. Do not run the ordinary poller or legacy playground/send scripts for public demonstration.
 
-For a single authorized synthetic email demonstration, follow [demo and release](docs/demo-and-release.md) and [worker execution](docs/worker-execution.md). Do not run the general poller, playground scripts or `scripts/gmail_check.py` (the latter sends mail). The dashboard in `app/dashboard/` is a new dependency-free UI. Its public replay may be shared after reviewing the sanitized files; never publish the live operations API or its credentials.
+The project has not established representative customer traffic, independent holdout accuracy, full latest-revision semantic approval, authenticated hosted operations, commercial retention/backup procedures, staffed escalation SLA, or sustained load results. Source-reference membership is not semantic entailment or identity verification; English/German and product recognizers are deliberately bounded. Conservative token reservations can limit throughput. The public dashboard publishes recorded evidence only; it does not expose the database or authorize delivery. [Release scope and evidence](docs/portfolio-release.md).
 
-## Evaluation and engineering documentation
+## Development context and attribution
 
-- [Evaluation report and release decision](docs/evaluation-report.md)
-- [Architecture, data model and delivery lifecycle](docs/architecture.md)
-- [Architecture decision records](docs/architecture-decisions.md)
-- [Operations, readiness and troubleshooting](docs/portfolio-operations.md)
-- [Containerized deployment and static hosting](docs/deployment.md)
-- [Bounded answer-quality remediation plan](docs/quality-remediation.md) and [V2.1 experiment](docs/quality-architecture-v2-1.md)
-- [Controlled demo and release checklist](docs/demo-and-release.md)
-- [AI reliability](docs/ai-reliability.md), [delivery reliability](docs/email-delivery-reliability.md), [worker execution](docs/worker-execution.md)
-- [Routing evaluation](docs/ai-evaluation.md), [reply review](docs/reply-quality-evaluation.md), [resume mechanics](docs/evaluation-resume.md), [security safeguards](docs/ai-security.md)
+This portfolio extends the [Datalumina customer-support automation tutorial](https://learn.datalumina.com/docs/customer-support-automation/) with reliability engineering, explicit business-policy safeguards, evaluation/review infrastructure, delivery reconciliation, extensive automated verification and an evidence dashboard. It was developed with AI-assisted coding and iterative testing; the repository documents observed failures and decisions rather than claiming the tutorial or model technology as original work.
 
-Historical implementation documents retain earlier milestone context; this README and the evaluation report specify the current release scope. No guarantee of exactly-once email delivery, comprehensive prompt-injection protection, real-world AI accuracy or provider availability. No real customer records, credentials, raw logs or private evaluation artifacts belong in a public repository.
+Maintainer: **Vaishali Kumar** · [GitHub profile](https://github.com/VaishaliKumar2502)

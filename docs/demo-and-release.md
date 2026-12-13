@@ -1,12 +1,14 @@
 # Controlled demo and release checklist
 
+> **Current portfolio snapshot:** see [portfolio release evidence](portfolio-release.md) for the December 13 implementation, revision-specific metrics and controlled pre-release instructions. The historical live-demo and stricter release checklist below remain for further validation; they are not prerequisites for the credential-free portfolio pre-release.
+
 ## Demonstration goal
 
 Show a reproducible AI engineering and QA system in a few minutes: offline checks, explicit sandbox input, structured routing, durable delivery, visible operational state and honest evaluation results. The strict answer-quality gate failed, so this is not approval for autonomous real-customer operations.
 
 ## Demo sequence
 
-1. Start the credential-free [dashboard](deployment.md) and show Overview (30 seconds). Explain 83.33% semantic quality versus 95.83% action accuracy; open the failed case explorer and show the actual reply excerpt and retrieved policy (60 seconds). Show Architecture and explain why a database transaction cannot atomically commit a Gmail send (45 seconds).
+1. Start the credential-free [dashboard](deployment.md) and show Overview (30 seconds). Explain the distinction between the latest terminal-reported full routing runs, earlier diagnostics and the historical semantic review (83.33% versus 95.83% action accuracy in the reviewed candidate); open the historical case explorer and show the actual reply excerpt and retrieved policy (60 seconds). Show Architecture and explain why a database transaction cannot atomically commit a Gmail send (45 seconds).
 2. Show the CI workflow for the exact release commit (30 seconds): offline tests, PostgreSQL integration and the container smoke check. Explain why network calls are blocked in unit tests.
 3. For a prepared local synthetic database, start the explicit live operations mode as described in [operations](portfolio-operations.md). Show the Live operations tab (30 seconds), then Swagger UI if requested. The UI works in replay without a database; do not make the interview dependent on an external service.
 4. If a controlled synthetic delivery has not already been verified on the relevant workflow revision, use the existing smoke runner once in normal mode. Use dedicated test-only Gmail OAuth credentials, two test mailboxes you control, and a separate synthetic database. Keep every ordinary poller stopped. Verify budget and billing before the test; real provider calls consume variable quota. The runner checks the selected message ID, sandbox subject, participants, account and outgoing MIME recipient; it does not scan the inbox or resend ambiguous deliveries. The operator must independently verify that the database is the dedicated sandbox; the confirmation flag is not a database identity guarantee.

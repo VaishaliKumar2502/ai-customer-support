@@ -65,7 +65,7 @@ sequenceDiagram
     P->>DB: Record labels applied
 ```
 
-The diagram describes the V2.3 candidate implementation, not a measured new semantic result. See [V2.3 implementation and verification](quality-architecture-v2-3.md). The diagram simplifies retries and validation. The classifier runs before mandatory attachment/instruction-override checks. A technical deferral can prevent a send. The system does not perform a live refund or ship a replacement; proposed actions go to a human. No database lock is held during Gmail or Gemini requests.
+The diagram describes the V2.3 planning path, not a measured new semantic result. The later [pressure policy](quality-final-pressure-fix.md) and [verified issue handling](quality-verified-issues.md) paths can resolve explicitly recognized claims before the planner; see the current [portfolio evidence](portfolio-release.md). See [V2.3 implementation and verification](quality-architecture-v2-3.md). The diagram simplifies retries and validation. The classifier runs before mandatory attachment/instruction-override checks. A technical deferral can prevent a send. The system does not perform a live refund or ship a replacement; proposed actions go to a human. No database lock is held during Gmail or Gemini requests.
 
 ## Event lifecycle
 
@@ -147,4 +147,4 @@ Quota attempts reference quota state through a composite foreign key on namespac
 
 ## Operational view
 
-The credential-free dashboard loads only a sanitized historical evidence projection. In default replay mode, readiness and summary return HTTP 503 with status `disabled`. In explicitly enabled local operations mode, read-only FastAPI probes use the existing synchronous DB client with session timeouts. Readiness checks selected tables, delivery columns and nonempty required knowledge sections plus configuration. It does not certify the whole schema, credentials, provider reachability, actual quota policy, RLS behavior or answer quality. Aggregate counts are point-in-time observations, not service-level objectives or time-series monitoring. See [operations](portfolio-operations.md).
+The credential-free dashboard displays the static revision-specific release evidence overview and loads only the sanitized historical evidence projection for case details. In default replay mode, readiness and summary return HTTP 503 with status `disabled`. In explicitly enabled local operations mode, read-only FastAPI probes use the existing synchronous DB client with session timeouts. Readiness checks selected tables, delivery columns and nonempty required knowledge sections plus configuration. It does not certify the whole schema, credentials, provider reachability, actual quota policy, RLS behavior or answer quality. Aggregate counts are point-in-time observations, not service-level objectives or time-series monitoring. See [operations](portfolio-operations.md).

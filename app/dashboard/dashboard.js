@@ -1,5 +1,5 @@
 "use strict";
-// Only allow-listed historical evidence is rendered. Never insert untrusted HTML.
+// Historical detail uses allow-listed evidence; current release metrics are static. Never insert untrusted HTML.
 const $ = (id) => document.getElementById(id);
 const make = (tag, text, cls) => {
   const node = document.createElement(tag);
@@ -12,7 +12,7 @@ const pct = (n) => `${(n * 100).toFixed(1)}%`;
 const qualityPassed = (row) => Object.values(row.dimensions).every((v) => v === "pass") && row.failed_assertions.length === 0;
 let evidence;
 let selected = null;
-const views = ["overview", "cases", "operations", "architecture"];
+const views = ["overview", "history", "cases", "operations", "architecture"];
 function showView() {
   const requested = location.hash.slice(1);
   const view = views.includes(requested) ? requested : "overview";
@@ -150,5 +150,10 @@ $("refresh-ops").addEventListener("click",async()=>{
   }catch{ $("ops-state").textContent="Local operations not connected. Use the loopback FastAPI server; published replay has no live database access.";showOpsChecks([["Liveness","Unavailable",null],["Readiness","Unavailable",null],["Autonomous worker","Blocked in portfolio",false]]); }
   finally{button.disabled=false;}
 });
+if (!["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)) {
+  $("refresh-ops").disabled = true;
+  $("refresh-ops").textContent = "Local API only";
+  $("ops-state").textContent = "Public static replay. No live database connection is available.";
+}
 async function start(){try{const response=await fetch("./evaluation.json",{cache:"no-store"});if(!response.ok)throw new Error("Evidence missing");evidence=await response.json();if(evidence.schema!=="portfolio-evidence-v1"||evidence.cases.length!==24)throw new Error("Unexpected evidence schema");renderOverview();renderCases();}catch{ $("load-error").hidden=false;}}
 start();
