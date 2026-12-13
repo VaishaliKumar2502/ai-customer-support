@@ -457,3 +457,91 @@ async def test_unclassified_sdk_failure_remains_terminal(monkeypatch, policy):
     )
     with pytest.raises(ModelOutputUnavailable):
         await agent.write_reply("Question", "shelving")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age,expected", [(30, "new-board"), (31, "patch-kit")])
+async def test_explicit_post_valve_case_cannot_be_downgraded_by_planner(
+    monkeypatch, age, expected
+):
+    monkeypatch.setattr(
+        agent, "read_policy_snapshot", Mock(return_value=board_context())
+    )
+    run = AsyncMock(side_effect=AssertionError("Planner must not be needed"))
+    monkeypatch.setattr(agent, "run_agent", run)
+    text = f"I performed the valve check. It still loses 4 PSI in 24 hours. Delivery was {age} days ago. My board is 11 feet, order 123-1234567-1234567."
+    with capture_evidence() as evidence:
+        out = await agent.write_reply(text, "paddle-boards", language="English")
+    assert out.action == "escalate" and out.approved_step == expected
+    assert {r["section"] for r in evidence} == {
+        "paddle-boards",
+        "brand-and-tone",
+        "escalation-rules",
+    }
+    run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_normal_cooling_needs_no_composer(monkeypatch):
+    monkeypatch.setattr(
+        agent, "read_policy_snapshot", Mock(return_value=board_context())
+    )
+    run = AsyncMock(side_effect=AssertionError("No model composition"))
+    monkeypatch.setattr(agent, "run_agent", run)
+    out = await agent.write_reply(
+        "After a cold night the pressure fell from 15 PSI to 13.5 PSI. Is that normal?",
+        "paddle-boards",
+        language="English",
+    )
+    assert out.action == "reply" and "1.5 PSI" in out.reply
+    run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name,expected,proposal",
+    [
+        ("slow-leak-after-valve-check", "escalate", "new-board"),
+        ("gen-valve-followup-31", "escalate", "patch-kit"),
+        ("gen-valve-missing-age", "reply", None),
+        ("gen-normal-pressure-loss", "reply", None),
+    ],
+)
+async def test_pressure_cases_through_actual_decision_boundary(
+    monkeypatch, name, expected, proposal
+):
+    import app.ai.decide as decision_module
+    from app.ai.schemas import Classification
+    from evals.dataset_io import load_dataset
+
+    cases = [
+        *load_dataset().cases,
+        *load_dataset(Path("evals/datasets/generalization-v1.json")).cases,
+    ]
+    case = next(c for c in cases if c["name"] == name)
+    monkeypatch.setattr(
+        agent, "read_policy_snapshot", Mock(return_value=board_context())
+    )
+    monkeypatch.setattr(
+        decision_module,
+        "classify",
+        AsyncMock(
+            return_value=Classification(
+                section="paddle-boards",
+                language="English",
+                needs_human=False,
+                reason="Supported",
+                acknowledgement="unused",
+            )
+        ),
+    )
+    run = AsyncMock(side_effect=AssertionError("Unexpected model call"))
+    monkeypatch.setattr(agent, "run_agent", run)
+    result = await decision_module.decide(case["email"])
+    assert result.action == expected and result.proposed_action == proposal
+    if name == "gen-valve-missing-age":
+        assert "how many days ago" in result.reply
+        assert "order number" not in result.reply and "board size" not in result.reply
+    if name == "gen-normal-pressure-loss":
+        assert "1.5 PSI" in result.reply and "1 to 2 PSI" in result.reply
+    run.assert_not_awaited()

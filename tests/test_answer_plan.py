@@ -417,3 +417,22 @@ def test_duplicate_field_references_rejected():
     plan = issue_plan()
     plan.issue_evidence.append(plan.issue_evidence[0].model_copy())
     assert check(plan, "Missing screws") == "unverified_issue_evidence"
+
+
+def test_redundant_final_footer_is_canonicalized_without_repairing_coverage():
+    result = draft()
+    result.answer_blocks[0].text += "\n\nHarbor & Pine support"
+    contract = build_contract(info_plan(), POLICY)
+    assert composition_violation(result, contract) is None
+    assert result.render().count("Harbor & Pine support") == 1
+    result.answer_blocks[0].requirement_ids = [999]
+    assert composition_violation(result, contract) == "requirement_coverage_mismatch"
+
+
+def test_footer_normalization_does_not_hide_unauthorized_commitment():
+    result = draft()
+    result.answer_blocks[0].text = "We will ship it.\nHarbor & Pine support"
+    assert (
+        composition_violation(result, build_contract(info_plan(), POLICY))
+        == "unauthorized_commitment"
+    )

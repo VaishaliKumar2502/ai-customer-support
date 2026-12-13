@@ -80,17 +80,24 @@ class ComposedReply(BaseModel):
         description="Ordered customer-facing body blocks; no greeting or sign-off"
     )
 
+    def body_texts(self) -> list[str]:
+        """Remove one redundant standalone final footer, never substantive text."""
+        bodies = [block.text.strip() for block in self.answer_blocks]
+        if bodies:
+            content, separator, footer = bodies[-1].rpartition("\n")
+            if (
+                separator
+                and content.strip()
+                and footer.strip().casefold() == SIGN_OFF.casefold()
+            ):
+                bodies[-1] = content.rstrip()
+        return bodies
+
     def render(self) -> str:
         """Render only the actual validated content, never its annotations."""
         if self.action != "reply" or self.promises_an_action:
             raise ValueError("Cannot render a handoff or commitment")
-        return "\n\n".join(
-            [
-                self.greeting.strip(),
-                *(block.text.strip() for block in self.answer_blocks),
-                SIGN_OFF,
-            ]
-        )
+        return "\n\n".join([self.greeting.strip(), *self.body_texts(), SIGN_OFF])
 
 
 class SupportOutcome(AgentReply):
@@ -262,7 +269,7 @@ def composition_violation(draft: ComposedReply, contract: ReplyContract) -> str 
         return "invalid_greeting"
     if any(
         SIGN_OFF.casefold() in text.casefold()
-        for text in [draft.greeting, *(block.text for block in draft.answer_blocks)]
+        for text in [draft.greeting, *draft.body_texts()]
     ):
         return "duplicate_sign_off"
     return reply_violation(draft.render())

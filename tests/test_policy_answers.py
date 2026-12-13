@@ -227,3 +227,12 @@ def test_controlled_personalization_boundaries(board_policy, text, expected):
     assert outcome.reply is not None
     assert expected in outcome.reply
     assert reply_violation(outcome.reply) is None
+
+
+@pytest.mark.parametrize(
+    "language,phrase", [("English", "1 to 2 PSI"), ("German", "1 bis 2 PSI")]
+)
+def test_inflation_policy_needs_no_freeform_composition(board_policy, language, phrase):
+    outcome = render(board_policy, refs={"paddle-boards:3"}, language=language)
+    assert outcome.reply is not None and phrase in outcome.reply
+    assert reply_violation(outcome.reply) is None

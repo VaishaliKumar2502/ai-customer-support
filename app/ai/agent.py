@@ -25,6 +25,7 @@ from app.ai.customer_evidence import confirmed_pressure_threshold, customer_reco
 from app.ai.evidence import record_section
 from app.ai.policy_answers import controlled_answer, uncontrolled_weight_claim
 from app.ai.policy_records import catalog, policy_records
+from app.ai.pressure_policy import pressure_outcome
 from app.ai.resilience import (
     AIServiceUnavailable,
     ModelOutputUnavailable,
@@ -273,6 +274,25 @@ async def write_reply(thread: str, section: str, *, language: str = "") -> Agent
         if section == "other":
             return handoff("insufficient_knowledge")
         raise AIServiceUnavailable("Classified support policy unavailable") from None
+
+    # A supported explicit post-check workflow cannot be downgraded by omitted
+    # planner fields. This path still requires the actual reviewed policy.
+    pressure = pressure_outcome(thread, section, policy.exposed, language)
+    if pressure is not None:
+        if pressure.reply is None:
+            return handoff(
+                pressure.reason_code, issue=pressure.issue, step=pressure.step
+            )
+        return SupportOutcome(
+            action="reply",
+            reply=pressure.reply,
+            reasoning="Application-owned pressure policy",
+            enough_information=True,
+            promises_an_action=False,
+            issue=pressure.issue,
+            approved_step=pressure.step,
+            reason_code=pressure.reason_code,
+        )
 
     context = PlanningContext(thread, section, policy)
     # Preserve the previous total support-side SDK request ceiling. Actual provider

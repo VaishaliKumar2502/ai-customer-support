@@ -155,6 +155,27 @@ def _unique_record(records: dict[str, PolicyRecord], title: str) -> PolicyRecord
     return matches[0] if len(matches) == 1 else None
 
 
+def approved_board_policy(exposed: dict[str, str]) -> bool:
+    return all(
+        hashlib.sha256(exposed.get(key, "").encode()).hexdigest() == expected
+        for key, expected in APPROVED_SECTION_SHA256.items()
+    )
+
+
+def inflation_guidance(language: str) -> str:
+    if language == "en":
+        return (
+            "Inflate the board to 12 to 15 PSI. Below 12 PSI it bends in the middle. "
+            "A loss of 1 to 2 PSI overnight is normal when the air cools and does not by itself indicate a leak."
+        )
+    if language == "de":
+        return (
+            "Pumpen Sie das Board auf 12 bis 15 PSI auf. Unter 12 PSI biegt es sich in der Mitte. "
+            "Ein Druckverlust von 1 bis 2 PSI über Nacht ist normal, wenn die Luft abkühlt, und weist allein nicht auf ein Leck hin."
+        )
+    raise ValueError("Unsupported approved rendering language")
+
+
 def controlled_answer(
     *,
     section: str,
@@ -178,10 +199,7 @@ def controlled_answer(
     ]
     # Board responses cannot bypass a policy update through a renamed heading.
     if section == BOARD_SECTION or any(r.section == BOARD_SECTION for r in selected):
-        if any(
-            hashlib.sha256(exposed.get(key, "").encode()).hexdigest() != expected
-            for key, expected in APPROVED_SECTION_SHA256.items()
-        ):
+        if not approved_board_policy(exposed):
             return ControlledAnswer(reason_code="policy_revision_unapproved")
     sizing = any(
         r.section == BOARD_SECTION and r.title == SIZING_TITLE for r in selected
@@ -209,6 +227,14 @@ def controlled_answer(
         if record is None:
             return ControlledAnswer(reason_code="policy_revision_unapproved")
         renderer = capacity_guidance
+    elif (
+        section == BOARD_SECTION
+        and step == "informational-answer"
+        and len(selected) == 1
+        and selected[0].section == BOARD_SECTION
+        and selected[0].title == "Inflation"
+    ):
+        renderer = inflation_guidance
     else:
         return None
 
